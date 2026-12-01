@@ -4,6 +4,10 @@ All notable changes to Magipilot are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [1.0.1] - search terms
+
+- More Marketplace search terms: copilot chat, claude, gpt, agent mode, commit message, local llm and byok.
+
 ## [1.0.0] - Windows support
 
 - **Out of preview.** The Marketplace no longer marks Magipilot as a preview. The README names the platforms it was tested on.
@@ -129,7 +133,8 @@ All notable changes to Magipilot are listed here. The format follows [Keep a Cha
 - Clear notifications when a CLI is missing, not logged in, at its usage limit, or past its context window.
 - **Magipilot: Show Stats** and **Magipilot: Reset Stats**: local statistics, kept in memory only.
 
-[Unreleased]: https://github.com/celalakcelikk/magipilot/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/celalakcelikk/magipilot/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/celalakcelikk/magipilot/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/celalakcelikk/magipilot/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/celalakcelikk/magipilot/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/celalakcelikk/magipilot/compare/v0.1.1...v0.1.2
