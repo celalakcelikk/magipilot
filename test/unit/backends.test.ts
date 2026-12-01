@@ -64,14 +64,17 @@ afterEach(() => {
 
 /**
  * A4: a CLI's cwd lies inside the native real temp folder and outside the workspace (rule 1).
- * The folder is gone by now, so the comparison is on the path the fake reported.
+ * The folder is gone by now, so the comparison is on the path the fake reported. Either spelling
+ * of the temp folder counts: macOS reports the real path (`/private/var/…`), while a Windows
+ * runner whose user name is long reports the 8.3 short form of that name (`RUNNER~1`), as
+ * `tmpdir()` returns it, which the native real path expands.
  */
 function expectPrivateCwd(cwd: string): void {
   const inside = (folder: string): boolean => {
     const rel = relative(folder, cwd);
     return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
   };
-  expect(inside(realpathSync.native(tmpdir())), cwd).toBe(true);
+  expect(inside(tmpdir()) || inside(realpathSync.native(tmpdir())), cwd).toBe(true);
   expect(inside(process.cwd()), cwd).toBe(false);
 }
 
