@@ -196,10 +196,10 @@
     }
   },
   "lastChecked": {
-    "vscode": "1.146.0",
-    "commit": "69047191fc427f2f92828279aae1d90d8eeda7ab",
-    "copilotChat": "0.74.0",
-    "srcHash": "e9107bcbea01ba52dbd312c585ada52ba3a31f92788043102eced4452dd23c0e",
-    "date": "2026-11-16"
+    "vscode": "1.148.0",
+    "commit": "661626d0e72f97806550790a98fb87116c9db825",
+    "copilotChat": "0.76.0",
+    "srcHash": "6f895ecb4f15b42faf2edf86ce63100b80fa9d9f21c5e9f97d345e5c402a7a6b",
+    "date": "2026-12-01"
   }
 }
