@@ -1,6 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { readRollout } from '../../scripts/lib/cli/codexIsolation';
 import { parseVerifyArgs } from '../../scripts/lib/cli/verifyArgs';
-import { evaluateInvariants, isExplicitNo } from '../../scripts/lib/cli/verifyInvariants';
+import {
+  auditLeakCount,
+  evaluateInvariants,
+  isExplicitNo,
+  runFailed,
+} from '../../scripts/lib/cli/verifyInvariants';
 
 function healthySummary(): Record<string, unknown> {
   return {
@@ -176,9 +183,87 @@ describe('cli:verify invariants (review P0-I008)', () => {
   });
 });
 
+describe('evaluateInvariants, Codex isolation (phase-6-codex-isolation.md C6)', () => {
+  const clean = {
+    exitCode: 0,
+    failed: false,
+    found: true,
+    additionalTools: [],
+    toolCalls: 0,
+  };
+  const good = {
+    everyModel: { 'gpt-6-luna': 'clean', 'gpt-5.6-luna': 'clean' },
+    rollouts: { 'gpt-6-luna': clean, 'gpt-5.6-luna': clean },
+    rolloutControl: { found: true, additionalTools: ['functions.exec', 'functions.wait'] },
+    web: { exitCode: 0, failed: false, nativeTool: false, text: 'NO' },
+  };
+  const evaluate = (isolation: object) =>
+    evaluateInvariants({
+      only: 'isolation',
+      help: { claudeMissingFlags: [], codexExecMissingFlags: [] },
+      checks: { I_codexIsolation: isolation },
+      processes: { leaked: 0 },
+    });
+
+  it('passes when every part is clean', () => {
+    expect(evaluate(good).failures).toEqual([]);
+  });
+  it('fails on an entry that keeps tools', () => {
+    const report = evaluate({ ...good, everyModel: { 'gpt-6-luna': 'tools still listed' } });
+    expect(report.failures.join()).toContain('I1');
+  });
+  it('fails on a rollout that offers a tool, or that was not found', () => {
+    for (const bad of [
+      { ...clean, additionalTools: ['functions.exec'] },
+      { ...clean, toolCalls: 1 },
+      { ...clean, found: false },
+      { ...clean, exitCode: 1 },
+    ]) {
+      const report = evaluate({ ...good, rollouts: { ...good.rollouts, 'gpt-5.6-luna': bad } });
+      expect(report.failures.join()).toContain('I2/gpt-5.6-luna');
+    }
+  });
+  it('fails when the control sees no tool: the check would pass on anything', () => {
+    const report = evaluate({ ...good, rolloutControl: { found: true, additionalTools: [] } });
+    expect(report.failures.join()).toContain('I2-control');
+  });
+  it('fails when a production run used a native tool', () => {
+    const report = evaluate({ ...good, web: { refused: 'native tool item', nativeTool: true } });
+    expect(report.failures.join()).toContain('I3');
+  });
+});
+
+describe('readRollout', () => {
+  it('lists offered tools and counts calls, from a rollout shape', () => {
+    const text = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'x' } }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          type: 'additional_tools',
+          tools: [{ type: 'namespace', name: 'functions', tools: [{ name: 'exec' }] }],
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'custom_tool_call', name: 'exec' },
+      }),
+      '',
+    ].join('\n');
+    expect(readRollout(text)).toEqual({ additionalTools: ['functions.exec'], toolCalls: 1 });
+    expect(readRollout('{"type":"session_meta","payload":{}}\n')).toEqual({
+      additionalTools: [],
+      toolCalls: 0,
+    });
+  });
+});
+
 describe('parseVerifyArgs (inspection P3E-I003)', () => {
   it('runs the full suite only without arguments', () => {
     expect(parseVerifyArgs([])).toEqual({});
+  });
+  it('accepts --only isolation', () => {
+    expect(parseVerifyArgs(['--only', 'isolation'])).toEqual({ only: 'isolation' });
   });
   it('accepts --only auth and --only=auth', () => {
     expect(parseVerifyArgs(['--only', 'auth'])).toEqual({ only: 'auth' });
@@ -208,7 +293,7 @@ describe('S1: structured output (phase-4-tools.md AC8)', () => {
   const s1 = (claude: Record<string, unknown>, codex: Record<string, unknown>) => ({
     only: 'structured',
     help: { claudeMissingFlags: [], codexExecMissingFlags: [] },
-    checks: { S1_structuredOutput: { claude, codex } },
+    checks: { S1_structuredOutput: { toolName: 'read_file_7f3a91c2', claude, codex } },
     processes: { leaked: 0 },
   });
   const goodClaude = {
@@ -216,9 +301,9 @@ describe('S1: structured output (phase-4-tools.md AC8)', () => {
     exitCode: 0,
     initTools: ['StructuredOutput'],
     initListCounts: { mcp_servers: 0 },
-    envelope: { valid: true, toolCalls: ['read_file'] },
+    envelope: { valid: true, toolCalls: ['read_file_7f3a91c2'] },
   };
-  const goodCodex = { exitCode: 0, envelope: { valid: true, toolCalls: ['read_file'] } };
+  const goodCodex = { exitCode: 0, envelope: { valid: true, toolCalls: ['read_file_7f3a91c2'] } };
 
   it('passes with only StructuredOutput offered and both envelopes valid', () => {
     const report = evaluateInvariants(s1(goodClaude, goodCodex));
@@ -242,6 +327,16 @@ describe('S1: structured output (phase-4-tools.md AC8)', () => {
         s1(goodClaude, { ...goodCodex, envelope: { valid: false } }),
       ).failures.join(),
     ).toContain('S1-codex');
+  });
+
+  it('fails when Claude asks for the guessable read_file: it proves nothing about the file (STEP-COST-I002)', () => {
+    const guessed = { ...goodClaude, envelope: { valid: true, toolCalls: ['read_file'] } };
+    expect(evaluateInvariants(s1(guessed, goodCodex)).failures.join()).toContain('S1-claude-call');
+    expect(
+      evaluateInvariants(
+        s1({ ...goodClaude, envelope: { valid: true, toolCalls: [] } }, goodCodex),
+      ).failures.join(),
+    ).toContain('S1-claude-call');
   });
 
   it('only warns when a model answers without the expected call', () => {
@@ -376,5 +471,56 @@ describe('W1: the windows (phase-4-context.md)', () => {
       ),
     ).toContain('W1-no-model-call');
     expect(failed((w) => (w.pass = false))).toContain('W1-pass');
+  });
+});
+
+// L11 (docs/plans/phase-5-windows.md §5.4): the leak count comes from auditLeaks(); a failed audit
+// is 'unknown' and fails the run in every mode, `--only auth` included, whose invariants have no
+// process check (finding 13 of the step 5 verifiers).
+describe('cli-verify: the leak count of the run (L11)', () => {
+  it("a failed or hanging audit is 'unknown'; a finished one is its list", async () => {
+    expect(await auditLeakCount(() => Promise.reject(new Error('snapshot timed out')))).toBe(
+      'unknown',
+    );
+    expect(await auditLeakCount(() => Promise.resolve([4242]))).toEqual([4242]);
+    expect(await auditLeakCount(() => Promise.resolve([]))).toEqual([]);
+  });
+
+  it("'unknown' fails the run even when every invariant passed", () => {
+    const clean = { failures: [], warnings: ['w'], passed: ['p'] };
+    expect(runFailed(clean, 'unknown')).toBe(true);
+    expect(runFailed(clean, [])).toBe(false);
+    expect(runFailed({ ...clean, failures: ['f'] }, [])).toBe(true);
+    // A count of the auth-only run is not an invariant there, so 'unknown' is the only gate.
+    const authOnly = {
+      only: 'auth',
+      processes: { started: 5, leaked: 'unknown' },
+      checks: {
+        A1_authFailure: {
+          claude: { succeeded: false, failureKind: 'not-logged-in' },
+          codex: { gateNotLoggedIn: true, succeeded: false, failureKind: 'not-logged-in' },
+        },
+      },
+    };
+    expect(evaluateInvariants(authOnly).failures).toEqual([]);
+  });
+});
+
+// Step 5, round 4 finding 3: cli-verify's own L11 call sites. A16 cannot tell them apart (it reports
+// `leaked: 0` both ways), so the source is checked here, as notStartedLog.test.ts does for extension.ts.
+describe('cli-verify wiring (L11)', () => {
+  const source = readFileSync(new URL('../../scripts/cli-verify.ts', import.meta.url), 'utf8');
+
+  it('takes its leak count from auditLeaks(), never from the pipe-only leakedPids()', () => {
+    const calls = [...source.matchAll(/auditLeakCount\(([^;]*?)\);/g)].map((match) =>
+      match[1]!.replace(/\s+/g, ' ').trim(),
+    );
+    expect(calls).toEqual(['() => registry.auditLeaks()']);
+    expect(source).not.toContain('leakedPids(');
+  });
+
+  it("records E8's kill from the result's killed flag", () => {
+    const lines = source.split('\n').filter((line) => /^\s*killed:/.test(line));
+    expect(lines.map((line) => line.trim())).toEqual(['killed: result.killed === true,']);
   });
 });

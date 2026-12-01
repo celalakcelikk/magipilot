@@ -3,10 +3,11 @@
 // from every turn by evidence (docs/plans/phase-2-hardening.md H1–H6), then by diff section, then
 // by the content net (H7, contentGuard.ts).
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { matchKey, type ExcludeOptions } from '../../core/context/exclude';
+import type { ToolPromptParts } from '../../core/backends/structured';
+import { isDriveRelative, matchKey, type ExcludeOptions } from '../../core/context/exclude';
 import { redactExcludedLines, type ExcludedContent } from './contentGuard';
 import { mapInputStrings } from './toolInput';
 
@@ -20,6 +21,8 @@ export interface CliPrompt {
   system: string;
   /** Everything variable goes through stdin, Copilot's system messages included (P2-R002). */
   prompt: string;
+  /** In tool mode, `prompt` in its two parts (phase-6-step-cost.md D2). */
+  parts?: ToolPromptParts;
 }
 
 export const CHAT_PREAMBLE =
@@ -148,17 +151,33 @@ function linePaths(line: string): string[] {
   return paths;
 }
 
+/** A decoded URI path, or undefined for a drive-relative Windows path (`C:x`). */
+function definitePath(path: string): string | undefined {
+  return isDriveRelative(path) ? undefined : path;
+}
+
 /**
  * The filesystem path a candidate names (H3a), or undefined when a `file:` or notebook-cell URI
  * does not decode; it then counts as excluded. Other schemes (`untitled:`, `vscode-remote:`, …)
  * name no local file: such a candidate stays as written, so only the patterns can match it.
+ * A `file:` URI with a host names another machine (on Windows it would decode to `\\host\…`), and
+ * a notebook URI is rebuilt only from a path that starts with "/": anything else counts as
+ * excluded, on every platform (docs/plans/phase-5-windows.md P4, O4; POSIX threw for both).
+ * On Windows a URI that decodes to a drive-relative path (`file:///C:ENV~1` is `C:ENV~1`, opened
+ * in the drive's current folder) names no definite file and counts as excluded too (review of
+ * step 3); on POSIX a `file:` URI always decodes to an absolute path.
  */
 function toFilesystemPath(candidate: string): string | undefined {
   const scheme = URI_SCHEME.exec(candidate)?.[1]?.toLowerCase();
   try {
-    if (scheme === 'file') return fileURLToPath(candidate);
+    if (scheme === 'file') {
+      if (new URL(candidate).hostname !== '') return undefined;
+      return definitePath(fileURLToPath(candidate));
+    }
     if (scheme === 'vscode-notebook-cell' || scheme === 'vscode-notebook-cell-output') {
-      return fileURLToPath(`file://${new URL(candidate).pathname}`);
+      const { pathname } = new URL(candidate);
+      if (!pathname.startsWith('/')) return undefined;
+      return definitePath(fileURLToPath(`file://${pathname}`));
     }
   } catch {
     return undefined;
@@ -836,29 +855,35 @@ export function assembleCliPrompt(
     .map((turn) => turn.text)
     .join('\n\n');
   const conversation = clean.filter((turn) => turn.role !== 'system');
-  const parts: string[] = [];
-  if (system.trim() !== '') parts.push(`<copilot-system>\n${system}\n</copilot-system>`);
+  // What stays the same on every step, then what changes: the per-request nonce appears only in
+  // the second part, so the first can be read from the prompt cache (phase-6-step-cost.md D2).
+  const stable: string[] = [];
+  if (system.trim() !== '') stable.push(`<copilot-system>\n${system}\n</copilot-system>`);
   const nonce = options.toolNonce;
   if (options.tools && nonce !== undefined) {
-    parts.push(`Tools the editor offers:\n${renderTools(options.tools.specs, nonce)}`);
+    stable.push(`Tools the editor offers:\n${renderTools(options.tools.specs)}`);
   }
+  const variable: string[] = [];
   if (nonce !== undefined) {
-    parts.push(
+    variable.push(
       `In this conversation, tool calls are enclosed in <tool-call-${nonce}> tags and tool results in <tool-result-${nonce}> tags.`,
     );
   }
   if (conversation.length === 1 && conversation[0]!.role === 'user') {
-    parts.push(conversation[0]!.text);
+    variable.push(conversation[0]!.text);
   } else {
     for (const turn of conversation) {
-      parts.push(`<turn role="${turn.role}">\n${turn.text}\n</turn>`);
+      variable.push(`<turn role="${turn.role}">\n${turn.text}\n</turn>`);
     }
-    parts.push('Reply to the last user turn.');
+    variable.push('Reply to the last user turn.');
   }
-  if (options.tools?.required) parts.push('You must call at least one tool in this answer.');
+  if (options.tools?.required) variable.push('You must call at least one tool in this answer.');
   return {
     system: options.tools ? TOOL_PREAMBLE : CHAT_PREAMBLE,
-    prompt: parts.join('\n\n'),
+    prompt: [...stable, ...variable].join('\n\n'),
+    ...(options.tools
+      ? { parts: { stable: stable.join('\n\n'), conversation: variable.join('\n\n') } }
+      : {}),
   };
 }
 
@@ -991,13 +1016,20 @@ export function toolTurns(
   }));
 }
 
-/** The catalogue block of the stdin prompt (T5): name, description and minified input schema. */
-export function renderTools(tools: readonly ToolSpec[], nonce: string): string {
-  const entries = tools.map(
-    (tool) =>
-      `## ${tool.name}\n${tool.description}\nInput schema: ${JSON.stringify(tool.inputSchema ?? { type: 'object' })}`,
-  );
-  return `<tools-${nonce}>\n${entries.join('\n\n')}\n</tools-${nonce}>`;
+/**
+ * The catalogue block of the prompt (T5): name, description and minified input schema. Its tag is a
+ * hash of its body, so it is the same on every step, and a description cannot close it: it would
+ * have to hold the hash of a text that holds it (phase-6-step-cost.md C4).
+ */
+export function renderTools(tools: readonly ToolSpec[]): string {
+  const body = tools
+    .map(
+      (tool) =>
+        `## ${tool.name}\n${tool.description}\nInput schema: ${JSON.stringify(tool.inputSchema ?? { type: 'object' })}`,
+    )
+    .join('\n\n');
+  const tag = createHash('sha256').update(body).digest('hex').slice(0, 32);
+  return `<tools-${tag}>\n${body}\n</tools-${tag}>`;
 }
 
 /**

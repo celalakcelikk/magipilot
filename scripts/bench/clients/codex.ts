@@ -38,9 +38,11 @@ export async function codexCold(
             300,
           ),
     text,
-    totalMs: finishedAt - result.startedAt,
+    totalMs: finishedAt - result.startedAt + result.prepareMs,
     firstTextMs:
-      reader.firstMessageAt !== undefined ? reader.firstMessageAt - result.startedAt : undefined,
+      reader.firstMessageAt !== undefined
+        ? reader.firstMessageAt - result.startedAt + result.prepareMs
+        : undefined,
     usage: reader.usage
       ? {
           inputTokens: reader.usage.inputTokens,

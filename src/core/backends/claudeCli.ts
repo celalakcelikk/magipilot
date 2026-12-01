@@ -2,10 +2,16 @@
 // the Faz 0 measurements: isolated `-p` calls in an empty temp cwd, completion through single-use
 // stream-json processes started ahead of time.
 import { buildClaudeArgs, claudeStreamJsonUserMessage, type Effort } from '../process/cliArgs';
-import { ClaudeStreamReader, type ClaudeTurn } from '../process/claudeStream';
-import { runClaudeOnce } from '../process/oneShot';
+import {
+  ClaudeStreamReader,
+  totalInputTokens,
+  type ClaudeTurn,
+  type ClaudeUsage,
+} from '../process/claudeStream';
+import { runClaudeOnce, runClaudeWithSystemFile } from '../process/oneShot';
 import { Operations } from '../process/operations';
 import {
+  leaveDirToSweep,
   makeEmptyDir,
   probeExecutable,
   processFailure,
@@ -23,11 +29,62 @@ import {
   parseEnvelope,
   type StructuredAnswer,
   type StructuredChatBackend,
+  type StructuredUsage,
+  type TokenUse,
+  type ToolPromptParts,
 } from './structured';
 import type { Backend, CompletionRequest, RunOptions } from './types';
 
 export const DEFAULT_CHAT_SYSTEM_PROMPT =
   'You are a helpful coding assistant. Answer concisely. You have no tools and cannot read files.';
+
+/**
+ * The last line of a Claude tool-mode prompt (phase-6-step-cost.md D8, §8). Without it Claude tried
+ * a listed tool natively, the CLI answered "No such tool available", and a whole API call was lost;
+ * one call in three then gave up. Fixed text, after the conversation, so the cached part stays
+ * the same.
+ */
+export const CLAUDE_TOOL_REMINDER =
+  'The tools listed in your instructions are not functions you can call, so never call one directly: your only callable tool is StructuredOutput. If the request needs a listed tool, add it to tool_calls in that answer.';
+
+/** The system prompt file of a tool-mode turn; `bench:tools` and `cli:verify` share it. */
+export function claudeStructuredSystem(system: string, parts: ToolPromptParts): string {
+  return `${system}\n\n${parts.stable}`;
+}
+
+/** What a tool-mode turn writes to stdin; `bench:tools` and `cli:verify` share it. */
+export function claudeStructuredPrompt(parts: ToolPromptParts): string {
+  return `${parts.conversation}\n\n${CLAUDE_TOOL_REMINDER}`;
+}
+
+/** The arguments of a tool-mode turn; `bench:tools` and `cli:verify` share them. */
+export function claudeStructuredArgs(
+  model: string,
+  effort: Effort | undefined,
+  systemPrompt: { file: string },
+): string[] {
+  return buildClaudeArgs({
+    model,
+    systemPrompt,
+    effort,
+    partialMessages: false,
+    jsonSchema: JSON.stringify(ANSWER_SCHEMA),
+  });
+}
+
+/** Cache writes count as not cached: they cost at least what a plain input token costs. */
+function tokenUse(usage: ClaudeUsage): TokenUse {
+  return { inputTokens: totalInputTokens(usage), cachedTokens: usage.cacheReadInputTokens };
+}
+
+/** A turn's tokens; the first API call's numbers are left out when the stream had none. */
+export function claudeStructuredUsage(turn: ClaudeTurn): StructuredUsage | undefined {
+  if (!turn.usage) return undefined;
+  return {
+    ...tokenUse(turn.usage),
+    ...(turn.firstCallUsage ? { firstCall: tokenUse(turn.firstCallUsage) } : {}),
+  };
+}
 
 export interface ClaudeCliOptions {
   /** Executable (`claude` on PATH by default). */
@@ -75,6 +132,8 @@ export class ClaudeCliBackend implements Backend, StructuredChatBackend {
   /** Timing of the last complete() call (bench diagnostics; not part of Backend). */
   lastTiming?: CompletionTiming;
   private readonly pool?: WarmPool<WarmProcess>;
+  /** Warm processes (spares and requests in flight) whose private folder is still on disk. */
+  private readonly warm = new Set<WarmProcess>();
   private readonly operations = new Operations('Claude CLI backend');
   private availability?: { at: number; value: boolean };
   private availabilityCheck?: Promise<boolean>;
@@ -98,7 +157,7 @@ export class ClaudeCliBackend implements Backend, StructuredChatBackend {
   }
 
   isAvailable(): Promise<boolean> {
-    if (process.platform === 'win32' || this.operations.disposed) return Promise.resolve(false);
+    if (this.operations.disposed) return Promise.resolve(false);
     const cached = this.availability;
     if (cached && Date.now() - cached.at < AVAILABILITY_TTL_MS) {
       return Promise.resolve(cached.value);
@@ -131,35 +190,58 @@ export class ClaudeCliBackend implements Backend, StructuredChatBackend {
       resolveTurn = resolve;
     });
     const reader = new ClaudeStreamReader();
-    const handle = this.options.processes.start(
-      this.options.path,
-      buildClaudeArgs({
-        model: this.options.model,
-        systemPrompt: COMPLETION_SYSTEM_PROMPT,
-        effort: this.options.effort,
-        inputFormat: 'stream-json',
-      }),
-      {
-        cwd,
-        env: this.env(),
-        onLine: (line, at) => {
-          const done = reader.push(line, at);
-          if (done) resolveTurn(done);
+    let handle: ProcessHandle;
+    try {
+      handle = this.options.processes.start(
+        this.options.path,
+        buildClaudeArgs({
+          model: this.options.model,
+          systemPrompt: COMPLETION_SYSTEM_PROMPT,
+          effort: this.options.effort,
+          inputFormat: 'stream-json',
+        }),
+        {
+          cwd,
+          env: this.env(),
+          onLine: (line, at) => {
+            const done = reader.push(line, at);
+            if (done) resolveTurn(done);
+          },
         },
-      },
-    );
+      );
+    } catch (err) {
+      // The start threw (a disposed registry) after the folder was made; nothing else knows it.
+      removeDir(cwd);
+      throw err;
+    }
     const proc: WarmProcess = { handle, reader, cwd, turn, exited: false };
+    this.warm.add(proc);
     void handle.done.then(() => {
       proc.exited = true;
       resolveTurn(undefined);
-      removeDir(cwd);
+      this.release(proc);
     });
     return proc;
   }
 
+  /**
+   * Removes a warm process's folder, once: a later call for the same process (its exit handler,
+   * a discard or a request's `finally` that resumes after `dispose()`) does nothing, so a path that
+   * was already removed is never removed again. Never throws: on POSIX removeDir is a bare rmSync,
+   * and a folder that cannot be removed must not stop `dispose()` or reject an exit handler.
+   */
+  private release(proc: WarmProcess, remove: (dir: string) => void = removeDir): void {
+    if (!this.warm.delete(proc)) return;
+    try {
+      remove(proc.cwd);
+    } catch {
+      /* left on disk; nothing else may depend on it */
+    }
+  }
+
   private async discard(proc: WarmProcess): Promise<void> {
     await stopWithin(proc.handle, 0);
-    removeDir(proc.cwd);
+    this.release(proc);
   }
 
   private async completeWarm(prompt: string, signal: AbortSignal): Promise<string> {
@@ -193,7 +275,7 @@ export class ClaudeCliBackend implements Backend, StructuredChatBackend {
       const graceMs = turn && !turn.isError && !signal.aborted ? SHUTDOWN_GRACE_MS : 0;
       result = await stopWithin(proc.handle, graceMs);
       signal.removeEventListener('abort', onAbort);
-      removeDir(proc.cwd);
+      this.release(proc);
     }
     if (signal.aborted) throw abortError();
     if (timedOut) throw new CliFailure('claude', 'timeout', 'timeout');
@@ -295,21 +377,18 @@ export class ClaudeCliBackend implements Backend, StructuredChatBackend {
   /**
    * One tool-mode turn (phase-4-tools.md T2, T4): `--json-schema` with the answer envelope, still
    * without tools of its own (`--tools ""`); the answer is `result.structured_output`, read when
-   * the CLI ends (no streaming).
+   * the CLI ends (no streaming). What stays the same on every step goes into a system prompt file,
+   * so that it is read from the prompt cache (phase-6-step-cost.md D1).
    */
-  runStructured(prompt: string, opts: RunOptions): Promise<StructuredAnswer> {
+  runStructured(parts: ToolPromptParts, opts: RunOptions): Promise<StructuredAnswer> {
     if (opts.signal.aborted) return Promise.reject(abortError());
     return this.operations.run(opts.signal, async (signal) => {
-      const result = await runClaudeOnce(this.options.processes, {
+      const result = await runClaudeWithSystemFile(this.options.processes, {
         command: this.options.path,
-        args: buildClaudeArgs({
-          model: this.options.model,
-          systemPrompt: opts.system ?? DEFAULT_CHAT_SYSTEM_PROMPT,
-          effort: this.options.effort,
-          partialMessages: false,
-          jsonSchema: JSON.stringify(ANSWER_SCHEMA),
-        }),
-        prompt,
+        system: claudeStructuredSystem(opts.system ?? DEFAULT_CHAT_SYSTEM_PROMPT, parts),
+        args: (systemPrompt) =>
+          claudeStructuredArgs(this.options.model, this.options.effort, systemPrompt),
+        prompt: claudeStructuredPrompt(parts),
         env: this.env(),
         timeoutMs: this.options.timeoutMs,
         signal,
@@ -317,14 +396,27 @@ export class ClaudeCliBackend implements Backend, StructuredChatBackend {
       if (signal.aborted) throw abortError();
       const turn = result.reader.turns.at(-1);
       this.textOrThrow(turn, processFailure(result.process));
-      return parseEnvelope(turn!.structuredOutput);
+      const usage = claudeStructuredUsage(turn!);
+      return { ...parseEnvelope(turn!.structuredOutput), ...(usage ? { usage } : {}) };
     });
   }
 
-  /** Aborts running requests, stops the spare processes and refuses new requests (P1-I003). */
+  /**
+   * Aborts running requests, stops the spare processes and refuses new requests (P1-I003). Every
+   * warm process is killed and its folder removed before this returns (WIN-NORMAL-CLEANUP-1): the
+   * extension host may exit as soon as deactivate returns, before any child's exit arrives, so a
+   * removal that waited for the exit was lost. On win32 the kill is only queued, so every warm
+   * folder is still a live process's cwd here: it goes on the retry list (L7) with no removal
+   * attempt (`leaveDirToSweep`; round 22, EFF-1), and the registry's dispose removes it within its
+   * bound after its tree kill. So this costs no disk I/O at deactivate, whatever the pool size.
+   */
   dispose(): void {
     this.operations.dispose();
     void this.pool?.dispose();
+    const warm = [...this.warm];
+    // Every process is killed before any folder is removed.
+    for (const proc of warm) proc.handle.kill();
+    for (const proc of warm) this.release(proc, leaveDirToSweep);
   }
 
   /** Starts the spare processes now (called when the backend is selected). */

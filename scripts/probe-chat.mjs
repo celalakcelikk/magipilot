@@ -1,6 +1,9 @@
 // npm run probe:chat — launches VS Code stable in an isolated profile (fresh user-data-dir and
 // extensions-dir, so no GitHub session and no user extensions) with a synthetic git workspace,
 // and runs test/probe/index.ts inside it. Results: .bench/probe-chat.json (+ the probe log).
+// Magipilot keeps its default settings here (the CLIs by bare name, discovery on), so VS Code
+// starts with no CLI reachable, as the other launchers do (docs/plans/phase-5-windows.md step 7,
+// verifier findings at fe0b440): its start-up probes and discovery then find no real CLI.
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
@@ -15,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
+import { prepareCliFreeEnvironment } from './lib/noCli.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const benchDir = join(root, '.bench');
@@ -60,6 +64,10 @@ function prepareProfile() {
         'telemetry.telemetryLevel': 'off',
         'update.mode': 'none',
         'extensions.autoUpdate': false,
+        // VS Code 1.146 opens new chats in Copilot's own harness by default, and that harness drops
+        // the models of other extensions. These runs need the local harness.
+        'chat.defaultToCopilotHarness': false,
+        'chat.editor.preferCopilotHarness': false,
       },
       null,
       2,
@@ -93,8 +101,16 @@ async function main() {
         '--disable-workspace-trust',
         '--skip-welcome',
         '--skip-release-notes',
+        // Keep the Path given below (VS Code reads the login shell's on macOS and Linux).
+        '--force-disable-user-env',
       ],
       extensionTestsEnv: {
+        ...prepareCliFreeEnvironment({
+          platform: process.platform,
+          env: process.env,
+          root: join(tempRoot, 'cli-free'),
+          execPath: process.execPath,
+        }).env,
         MAGIPILOT_PROBE_LOG: logPath,
         MAGIPILOT_PROBE_RESULTS: resultsPath,
       },

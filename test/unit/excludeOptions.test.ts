@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   expandPattern,
   isExcluded,
+  isNetworkPath,
+  localDevicePath,
   matchKey,
   platformExcludeOptions,
 } from '../../src/core/context/exclude';
@@ -124,5 +126,116 @@ describe('isExcluded with options', () => {
     expect(isExcluded('C:\\work\\.env', ['.env*'])).toBe(true);
     expect(isExcluded('src/env.ts', ['.env*'])).toBe(false);
     expect(isExcluded('docs/secrets.md', ['secrets/**'])).toBe(false);
+  });
+});
+
+describe('Windows names of an excluded file (docs/plans/phase-5-windows.md P5)', () => {
+  const W = platformExcludeOptions('win32');
+  const PATTERNS = ['.env*', '*.pem', 'secrets/**', 'x'];
+
+  it('is on for win32 only', () => {
+    expect(W.windowsNames).toBe(true);
+    expect(platformExcludeOptions('darwin').windowsNames).toBeUndefined();
+    expect(platformExcludeOptions('linux').windowsNames).toBeUndefined();
+  });
+
+  it('matches a drive-relative name, a stream name and trailing dots and spaces', () => {
+    for (const path of [
+      'C:.env',
+      'c:secrets\\key',
+      'cert.pem.',
+      'cert.pem ',
+      'cert.pem. .',
+      'cert.pem::$DATA',
+      '.env:stream',
+      'x::$DATA',
+      'secrets.\\key',
+      'secrets \\key',
+      'C:\\ws\\secrets::$INDEX_ALLOCATION\\key',
+      'C:\\ws/secrets\\key',
+    ]) {
+      expect(isExcluded(path, PATTERNS, W), path).toBe(true);
+    }
+    for (const path of ['C:\\ws\\src\\a.ts', 'src\\env.ts', 'C:\\ws\\.\\src\\a.ts']) {
+      expect(isExcluded(path, PATTERNS, W), path).toBe(false);
+    }
+  });
+
+  it('matches the name left after "." and ".." segments collapse (review of step 3)', () => {
+    for (const path of [
+      '.env\\.',
+      '.env/.',
+      'cert.pem\\.',
+      'cert.pem\\x\\..',
+      'C:\\ws\\cert.pem\\.',
+      'C:/ws/cert.pem/x/..',
+      'C:\\ws\\secrets\\x\\..\\key',
+      'src\\..\\secrets\\.\\key',
+    ]) {
+      expect(isExcluded(path, PATTERNS, W), path).toBe(true);
+    }
+    // A collapsed form that leaves the excluded name matches nothing new.
+    for (const path of ['src\\x\\..\\a.ts', 'C:\\ws\\cert.pem\\..\\a.ts', '..\\src\\a.ts']) {
+      expect(isExcluded(path, PATTERNS, W), path).toBe(false);
+    }
+  });
+
+  it('changes nothing elsewhere', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      const options = platformExcludeOptions(platform);
+      for (const path of [
+        'C:.env',
+        'cert.pem.',
+        'cert.pem::$DATA',
+        'x::$DATA',
+        'cert.pem/x/..',
+        'cert.pem/.',
+      ]) {
+        expect(isExcluded(path, PATTERNS, options), `${platform} ${path}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe('isNetworkPath (docs/plans/phase-5-windows.md P1)', () => {
+  const W = platformExcludeOptions('win32');
+
+  it('on win32: a path that starts with two separators', () => {
+    for (const path of [
+      '\\\\host\\share\\x',
+      '//host/share/x',
+      '\\\\?\\UNC\\host\\share\\x',
+      '\\\\?\\C:\\x',
+      '\\\\.\\pipe\\x',
+      '\\/host/x',
+    ]) {
+      expect(isNetworkPath(path, W), path).toBe(true);
+    }
+    for (const path of ['C:\\x', '\\x', '/x', 'x', 'file://host/x', 'C:\\\\x']) {
+      expect(isNetworkPath(path, W), path).toBe(false);
+    }
+  });
+
+  it('reads \\\\?\\C:\\ and \\\\.\\C:\\ as the local path they name (localDevicePath)', () => {
+    expect(localDevicePath('\\\\?\\C:\\ws\\x', W)).toBe('C:\\ws\\x');
+    expect(localDevicePath('\\\\.\\d:\\x', W)).toBe('d:\\x');
+    expect(localDevicePath('//?/C:/x', W)).toBe('C:/x');
+    for (const path of [
+      '\\\\?\\UNC\\host\\share\\x',
+      '\\\\.\\pipe\\x',
+      '\\\\?\\Volume{1}\\x',
+      '\\\\?\\C:',
+      '\\\\host\\share',
+      'C:\\x',
+    ]) {
+      expect(localDevicePath(path, W), path).toBeUndefined();
+    }
+    expect(localDevicePath('//?/C:/x', platformExcludeOptions('darwin'))).toBeUndefined();
+  });
+
+  it('never on POSIX, where //x is a local path', () => {
+    expect(isNetworkPath('//host/share/x', platformExcludeOptions('darwin'))).toBe(false);
+    expect(isNetworkPath('\\\\host\\x', platformExcludeOptions('linux'))).toBe(false);
+    expect(isNetworkPath('//host/share/x')).toBe(false);
   });
 });

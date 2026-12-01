@@ -169,10 +169,79 @@ describe('real structured output (cli-verify S1 fixtures, T9)', () => {
     expect(turn.isError).toBe(false);
     expect(turn.text).toBe('');
     const answer = parseEnvelope(turn.structuredOutput);
-    expect(answer.toolCalls.map((call) => call.name)).toEqual(['read_file']);
-    expect(validateToolCalls(answer, new Set(['read_file']), true)).toEqual([
-      { name: 'read_file', input: { path: 'README.md' } },
+    // `cli:verify` names the tool afresh on every run (inspection STEP-COST-I002).
+    const name = answer.toolCalls[0]!.name;
+    expect(name).toMatch(/^read_file_[0-9a-f]{8}$/);
+    expect(validateToolCalls(answer, new Set([name]), true)).toEqual([
+      { name, input: { path: 'README.md' } },
     ]);
+    // The first API call's usage comes from its first `assistant` event (phase-6-step-cost.md D7).
+    expect(turn.firstCallUsage?.cacheCreationInputTokens).toBeGreaterThan(0);
+  });
+
+  it('counts a turn by its distinct message ids (phase-6-step-cost.md C11)', () => {
+    const turnOf = (ids: (string | undefined)[]) => {
+      const reader = new ClaudeStreamReader();
+      for (const id of ids) {
+        reader.push(JSON.stringify({ type: 'assistant', message: { id, content: [] } }), 1);
+      }
+      reader.push(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }), 2);
+      reader.push(JSON.stringify({ type: 'assistant', message: { id: 'x', content: [] } }), 3);
+      reader.push(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }), 4);
+      return reader.turns;
+    };
+    // Repeated events of one API message are one call.
+    expect(turnOf(['a', 'a'])[0]!.apiCalls).toBe(1);
+    // A native attempt, then the envelope.
+    expect(turnOf(['a', 'b', 'b'])[0]!.apiCalls).toBe(2);
+    // No ids: no count, which the bench treats as a miss.
+    expect(turnOf([undefined])[0]!.apiCalls).toBeUndefined();
+    // Each turn counts its own.
+    expect(turnOf(['a', 'b'])[1]!.apiCalls).toBe(1);
+  });
+
+  it('keeps the first of two API calls in a turn (phase-6-step-cost.md C6)', () => {
+    const reader = new ClaudeStreamReader();
+    const assistant = (read: number): string =>
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [],
+          usage: { input_tokens: 2, cache_creation_input_tokens: 9, cache_read_input_tokens: read },
+        },
+      });
+    reader.push(assistant(700), 1);
+    reader.push(assistant(25_000), 2);
+    reader.push(
+      JSON.stringify({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        usage: { input_tokens: 4, cache_read_input_tokens: 25_700 },
+      }),
+      3,
+    );
+    const turn = reader.turns.at(-1)!;
+    expect(turn.firstCallUsage?.cacheReadInputTokens).toBe(700);
+    expect(turn.usage?.cacheReadInputTokens).toBe(25_700);
+  });
+
+  it('never takes a later API call for the first (inspection STEP-COST-I001)', () => {
+    const reader = new ClaudeStreamReader();
+    const event = (message: object): string => JSON.stringify({ type: 'assistant', message });
+    const result = JSON.stringify({ type: 'result', subtype: 'success', is_error: false });
+    // The first API call has no usage; the second reads what the first wrote.
+    reader.push(event({ id: 'a', content: [] }), 1);
+    reader.push(
+      event({ id: 'b', content: [], usage: { input_tokens: 2, cache_read_input_tokens: 25_000 } }),
+      2,
+    );
+    reader.push(result, 3);
+    expect(reader.turns.at(-1)!.firstCallUsage).toBeUndefined();
+    // The next turn starts over.
+    reader.push(event({ id: 'c', content: [], usage: { input_tokens: 5 } }), 4);
+    reader.push(result, 5);
+    expect(reader.turns.at(-1)!.firstCallUsage?.inputTokens).toBe(5);
   });
 
   it('reads codex-cli 0.164.0 --output-schema output: the last agent message is the envelope', () => {
@@ -181,8 +250,10 @@ describe('real structured output (cli-verify S1 fixtures, T9)', () => {
     expect(reader.failed).toBe(false);
     // Codex wrote a plain-text preamble message first; only the last message counts.
     const answer = parseEnvelope(reader.text);
-    expect(validateToolCalls(answer, new Set(['read_file']), false)).toEqual([
-      { name: 'read_file', input: { path: 'README.md' } },
+    const name = answer.toolCalls[0]!.name;
+    expect(name).toMatch(/^read_file_[0-9a-f]{8}$/);
+    expect(validateToolCalls(answer, new Set([name]), false)).toEqual([
+      { name, input: { path: 'README.md' } },
     ]);
   });
 

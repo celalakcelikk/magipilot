@@ -30,6 +30,17 @@ export interface ClaudeTurn {
   /** A top-level `rate_limit_event` status `rejected` was seen in this turn. */
   rateLimitRejected?: boolean;
   usage?: ClaudeUsage;
+  /**
+   * The usage of the turn's first API call, from its first `assistant` event. `result.usage` sums
+   * the calls of a turn, and `iterations` there does not list them (a real `num_turns: 2` result
+   * holds one entry; phase-6-step-cost.md D7).
+   */
+  firstCallUsage?: ClaudeUsage;
+  /**
+   * API calls of the turn: distinct `message.id`s of its `assistant` events, since one API message
+   * can emit several events. Absent when the stream gave no id (phase-6-step-cost.md C11).
+   */
+  apiCalls?: number;
   /** Server-reported time to first token (`stream_event.ttft_ms`), when present. */
   serverTtftMs?: number;
   toolUseSeen: boolean;
@@ -102,6 +113,8 @@ export class ClaudeStreamReader {
   private current: ClaudeTurn = ClaudeStreamReader.emptyTurn();
   private deltaText = '';
   private assistantText = '';
+  private readonly messageIds = new Set<string>();
+  private assistantSeen = false;
 
   /** @param onTextDelta called with every partial text chunk (streaming callers). */
   constructor(private readonly onTextDelta?: (text: string) => void) {}
@@ -182,7 +195,15 @@ export class ClaudeStreamReader {
 
   private onAssistant(event: Json, at: number): void {
     const message = event.message;
-    if (!isObject(message) || !Array.isArray(message.content)) return;
+    if (!isObject(message)) return;
+    // Only the first event: a later API call reads what the first wrote, so its numbers must never
+    // stand in for missing ones (inspection STEP-COST-I001).
+    if (!this.assistantSeen) {
+      this.assistantSeen = true;
+      this.current.firstCallUsage = readUsage(message.usage);
+    }
+    if (typeof message.id === 'string') this.messageIds.add(message.id);
+    if (!Array.isArray(message.content)) return;
     for (const block of message.content) {
       if (!isObject(block)) continue;
       if (block.type === 'text' && typeof block.text === 'string') {
@@ -218,6 +239,9 @@ export class ClaudeStreamReader {
       turn.structuredOutput = event.structured_output;
     }
     turn.usage = readUsage(event.usage);
+    if (this.messageIds.size > 0) turn.apiCalls = this.messageIds.size;
+    this.messageIds.clear();
+    this.assistantSeen = false;
     this.turns.push(turn);
     this.current = ClaudeStreamReader.emptyTurn();
     this.deltaText = '';

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
+import { fakeCliCommand } from './lib/fakeCli.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const tempRoot = mkdtempSync(join(tmpdir(), 'magipilot-smoke-sizes-'));
@@ -14,7 +15,8 @@ const workspace = join(tempRoot, 'workspace');
 const userDataDir = join(tempRoot, 'user-data');
 const resultsPath = join(tempRoot, 'results.json');
 const fakeLog = join(tempRoot, 'fake.jsonl');
-const fakeCli = join(root, 'test', 'fixtures', 'fake-cli', 'fake-cli.mjs');
+// The .mjs on POSIX, out/test/fake-cli/fake-cli.exe on win32 (docs/plans/phase-5-windows.md T2).
+const fakeCli = fakeCliCommand(root);
 const benchResults = join(root, '.bench', 'smoke-sizes.json');
 const TIER = 128_000;
 /** Copilot's Ask-mode system text and Magipilot's transcript tags on top of the conversation. */

@@ -3,6 +3,7 @@
 // HTTP call. Writes the raw result as JSON and prints the markdown tables for docs/bench.md.
 //
 //   npm run bench:typing -- [--seeds N] [--out .bench/typing-<date>.json]
+import './lib/refuseWindowsBench.mjs'; // first: refuses Windows before anything else runs (I8)
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CACHE_CAPACITY } from '../src/core/cache';

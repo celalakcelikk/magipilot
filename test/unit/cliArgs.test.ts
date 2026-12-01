@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildClaudeArgs,
   buildCodexArgs,
+  buildCodexPromptInputArgs,
+  codexLeanArgs,
   claudeStreamJsonUserMessage,
 } from '../../src/core/process/cliArgs';
 import { makeEmptyDir } from '../../src/core/process/runner';
@@ -115,6 +117,51 @@ describe('buildCodexArgs', () => {
     });
     expect(withConfig).not.toContain('--ignore-user-config');
     expect(withConfig).not.toContain('skills.include_instructions=false');
+  });
+
+  it('the lean profile keeps the web and the goal tools off (phase-6-codex-isolation D4)', () => {
+    expect(args).toContain('web_search="disabled"');
+    expect(args).toContain('tools.experimental_request_user_input.enabled=false');
+    const disabled = args.flatMap((a, i) => (a === '--disable' ? [args[i + 1]] : []));
+    expect(disabled).toEqual(expect.arrayContaining(['sleep_tool', 'goals']));
+  });
+
+  it('passes the catalog as a quoted TOML value, only when there is one', () => {
+    expect(args.join(' ')).not.toContain('model_catalog_json');
+    const withCatalog = buildCodexArgs({
+      model: 'm',
+      effort: 'low',
+      cwd: '/tmp/e',
+      lastMessagePath: '/tmp/o',
+      catalogPath: '/tmp/a "b"/catalog.json',
+    });
+    expect(valueAfter(withCatalog, '--ignore-user-config')).toBe('--disable');
+    expect(withCatalog).toContain('model_catalog_json="/tmp/a \\"b\\"/catalog.json"');
+  });
+
+  it('is ephemeral unless cli-verify keeps the session', () => {
+    const kept = buildCodexArgs({
+      model: 'm',
+      effort: 'low',
+      cwd: '/tmp/e',
+      lastMessagePath: '/tmp/o',
+      persistSession: true,
+    });
+    expect(kept).not.toContain('--ephemeral');
+  });
+});
+
+describe('buildCodexPromptInputArgs', () => {
+  it('names the model through -c, has the lean flags, and a fixed prompt', () => {
+    const args = buildCodexPromptInputArgs('gpt-6-luna', 'medium', '/tmp/c.json');
+    expect(args.slice(0, 2)).toEqual(['debug', 'prompt-input']);
+    expect(args).not.toContain('-m');
+    expect(args).not.toContain('--ignore-user-config');
+    expect(args).toContain('model="gpt-6-luna"');
+    expect(args).toContain('model_reasoning_effort="medium"');
+    expect(args).toContain('model_catalog_json="/tmp/c.json"');
+    expect(args).toEqual(expect.arrayContaining(codexLeanArgs('/tmp/c.json')));
+    expect(args.at(-1)).toBe('Reply with OK.');
   });
 });
 

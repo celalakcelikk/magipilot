@@ -1,5 +1,3 @@
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, sep } from 'node:path';
 import * as vscode from 'vscode';
 import {
   BackendRegistry,
@@ -10,17 +8,31 @@ import type { Backend, BackendId } from './core/backends/types';
 import { CompletionCache } from './core/cache';
 import type { Effort } from './core/process/cliArgs';
 import type { FimFamily } from './core/prompt/fimTemplates';
-import { ProcessRegistry } from './core/process/runner';
+import { cliFoldersLeftLog, cliLeakLog } from './core/process/leakLog';
+import { cliNotStartedLog } from './core/process/notStartedLog';
+import { ProcessRegistry, type StartedLeader, type TreeKillCounts } from './core/process/runner';
 import {
   COMMIT_ROUTING_COMMAND,
   migrateUtilityModels,
   useForCommitMessages,
 } from './features/chat/commitRouting';
-import { resolveExcludedNames, type ExcludedContent } from './features/chat/contentGuard';
+import type { ExcludedContent } from './features/chat/contentGuard';
+import { invalidatesIndex, patternsSet } from './features/chat/coverage';
 import { ExcludedContentIndex } from './features/chat/excludedIndex';
 import type { PathKind } from './features/chat/messages';
-import { ChatProvider, type ChatRecord, type ChatSettings } from './features/chat/provider';
-import { commandFolders, toolInputChecker } from './features/chat/toolInput';
+import {
+  CHAT_OFF_MESSAGE,
+  ChatProvider,
+  type ChatRecord,
+  type ChatSettings,
+} from './features/chat/provider';
+import type { ShapeRecord } from './features/chat/requestShape';
+import {
+  toolInputVerdicts,
+  toolValueExcluded,
+  type ReaderFault,
+  type ToolInputRequest,
+} from './features/chat/toolInput';
 import { ModelDiscovery, type DiscoveredModel } from './features/chat/modelDiscovery';
 import {
   probeClaudeModels,
@@ -30,7 +42,9 @@ import {
 import { ClaudeWindows } from './features/chat/modelWindows';
 import { assumedWindow, vendorOf } from './features/chat/models';
 import { ACCEPT_COMMAND, InlineProvider } from './features/inline/provider';
-import { isExcluded, matchKey, platformExcludeOptions } from './core/context/exclude';
+import { platformExcludeOptions } from './core/context/exclude';
+import { NODE_FOLDER_FS, NODE_ORACLE_FS } from './core/context/nodeLinkFs';
+import { createPathOracle, resolveAttachmentNames } from './core/context/pathOracle';
 import type { InlineSettings } from './features/inline/rules';
 import { Metrics } from './metrics';
 import { EchoChatProvider, type EchoRequestSize } from './spike/echoProvider';
@@ -44,6 +58,9 @@ import { StatusBar, type InlineState } from './ui/statusBar';
 /** Per-request limit for CLI inline completions. */
 const CLI_TIMEOUT_MS = 30_000;
 const TOGGLE_COMMAND = 'magipilot.toggleInline';
+/** The chat models' switch (phase-6-chat-switch.md D2). */
+const CHAT_OFF_COMMAND = 'magipilot.turnChatModelsOff';
+const CHAT_ON_COMMAND = 'magipilot.turnChatModelsOn';
 
 /** Returned by activate() only when MAGIPILOT_TEST=1 (integration tests, docs/plans/phase-1.md §4.5). */
 export interface TestApi {
@@ -54,14 +71,57 @@ export interface TestApi {
   watchdogPid(): number | undefined;
   /** Every process group the CLI registry has started (smoke ownership, phase-5-linux D7). */
   startedGroups(): number[];
+  /** win32: every leader the CLI registry has started, with its start-time window (L9, I6). */
+  startedLeaders(): StartedLeader[];
+  /** How many warnings Magipilot has shown (L9; -1 when they cannot be counted). */
+  warningCount(): number;
+  /**
+   * D4a (docs/plans/phase-5-windows.md, step 7b): the CLI registry's tree kills requested after
+   * this call take the synchronous path; one-way (the smokes' --d4a).
+   */
+  forceSyncTreeKill(): void;
+  /** D4a: the CLI registry's path witness (the gate in force and the tree kills per path). */
+  treeKills(): TreeKillCounts;
   statusState(): InlineState;
   /** Meta-only records of chat requests (no content). */
   chatRecords(): readonly ChatRecord[];
+  /**
+   * The shape of each chat request as Copilot sent it, echo models included (compat check D1):
+   * classes, the scenario question, marker yes/no values and the tool pairing; no content.
+   */
+  requestShapes(): readonly ShapeRecord[];
   chatInFlight(): number;
   /** Parts the running chat request has streamed so far (a count, no content). */
   chatPartsInFlight(): number;
   /** Drops the content-net index so the next chat request rebuilds it (tests create files). */
   invalidateExcludedIndex(): void;
+  /**
+   * P16 (A20, A43): the meta of each `exclude index` line logged in this session, in order (counts
+   * and flags only, never a path or a line; rule 7), `linkRefused` and `discoveryCut` included.
+   */
+  excludeIndexEvents(): readonly Record<string, unknown>[];
+  /**
+   * WIN-INDEX-CONTROL-RACE-1 (round 22): each drop or invalidation of the content-net index in this
+   * session, in order: its source (fixed words), the epoch it starts and the index clock's reading
+   * (meta only, never a path; rule 7). Each `excludeIndexEvents()` entry names its build's epoch.
+   */
+  excludeIndexInvalidations(): readonly Record<string, unknown>[];
+  /**
+   * Round 22: names the barrier file whose watcher events `excludeIndexInvalidations()` marks with
+   * `probe: true` (matched by file name, letter case ignored; the path is never recorded), or none.
+   */
+  setExcludeIndexWatchProbe(name: string | undefined): void;
+  /**
+   * P16, "Content coverage under Y" (round 14): the meta of each `chat refused` line logged in this
+   * session, in order (the fixed reason words only; rule 7).
+   */
+  chatRefusedEvents(): readonly { reasons: readonly string[] }[];
+  /**
+   * P16 (A43): whether the tool-input checker of a chat request over the current content-net index
+   * counts `value` (not a command line) as excluded. The A20 case asks the checker directly whether
+   * a wildcard path fails closed.
+   */
+  toolInputExcluded(value: string): Promise<boolean>;
   /** Keys of the hidden-model notices shown in this session (phase-3-errors AC5). */
   chatHiddenNotices(): readonly string[];
   /** HTML of the open `Show Stats` panel, or undefined while it is closed. */
@@ -72,6 +132,16 @@ export interface TestApi {
   echoRequestSizes(): readonly EchoRequestSize[];
   /** CLI calls the chat provider started (phase-4-tools inspection P4T-I003). */
   chatCliCallsStarted(): number;
+  /** CLI requests refused for a tool the test forbids (smoke:agent --profile-dir, WIN5C-009). */
+  chatForbiddenToolRefusals(): number;
+  /**
+   * Phase-5c Z14: the reader fault of the next chat requests' tool-input composition (Windows
+   * only; undefined clears it), and every OutputChannel line written in this session.
+   */
+  setReaderFault(fault: ReaderFault | undefined): void;
+  logLines(): readonly string[];
+  /** Phase-5c Z15: the CLI registry's leak audit (`ProcessRegistry.auditLeaks`). */
+  auditLeaks(): Promise<number[]>;
   /**
    * Import signatures' timing (phase-3-context P5): each file-system operation waits `delayMs`;
    * the deadlines default to the production values.
@@ -97,8 +167,11 @@ export interface TestApi {
   }): void;
   /** Forgets the provider's latest model list without a change event (P4CTX-I003 test). */
   forgetChatModels(): void;
-  /** Reports changed model information, as discovery or a window read does (P4PICK-I003 test). */
-  notifyModelsChanged(): void;
+  /**
+   * Reports changed model information, as discovery or a window read does (P4PICK-I003 test);
+   * `mayShrink` false as for a change in descriptions only (phase-6-model-card.md C5).
+   */
+  notifyModelsChanged(mayShrink?: boolean): void;
   /** Forgets the discovered model lists, stored ones too (phase-4-models.md tests). */
   clearDiscoveredModels(): Promise<void>;
   /** The latest model-discovery events: CLI, count or failure kind, duration (meta only). */
@@ -138,6 +211,16 @@ export interface TestApi {
   ): Promise<string[]>;
   /** The last notice about messages left out for a chosen context size (phase-4-sizes.md S9). */
   lastChatNotice(): string | undefined;
+  /**
+   * Sends one user turn to a model as VS Code listed it earlier, also after the list changed
+   * (phase-6-chat-switch.md D4); the error message, or undefined when it was answered.
+   */
+  chatRequestAs(
+    model: vscode.LanguageModelChatInformation,
+    text: string,
+  ): Promise<string | undefined>;
+  /** The messages the chat switch and the commit-message command showed while off (D2, D6). */
+  chatSwitchNotices(): readonly string[];
 }
 
 /** A turn for `TestApi.chatConversation`: text, or a tool call or its result (tests only). */
@@ -169,6 +252,8 @@ function conversationMessage(turn: ConversationTurn): vscode.LanguageModelChatMe
 let processes: ProcessRegistry | undefined;
 let backends: BackendRegistry | undefined;
 let chat: ChatProvider | undefined;
+// Set only through the test API (setReaderFault, Z14).
+let readerFault: ReaderFault | undefined;
 
 function config(): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration('magipilot');
@@ -241,161 +326,98 @@ function gitRepositoryRoots(): vscode.Uri[] {
   }
 }
 
-/**
- * The path `magipilot.exclude` patterns are matched against: workspace-relative inside a
- * workspace folder, else absolute (phase-2.md D4, as the inline provider does). Matching the
- * absolute path of a workspace file too would also match the folders above the workspace, which
- * the content net's discovery cannot search (inspection HARD-I002, red-team case over-r1-8).
- */
-function excludeMatchPath(path: string): string {
-  const relative = vscode.workspace.asRelativePath(vscode.Uri.file(path), false);
-  if (!isAbsolute(relative)) return relative;
-  // A realpath of a workspace file (H8d) when the folder itself is reached through a symlink
-  // (on macOS /var and /tmp are links to /private/...): relative to the folder's realpath.
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    try {
-      const real = realpathSync(folder.uri.fsPath);
-      if (path.startsWith(real + sep)) return path.slice(real.length + 1);
-    } catch {
-      // A folder that is gone: no realpath to compare with.
-    }
-  }
-  return relative;
-}
-
 function excludePatterns(): string[] {
   return config().get<string[]>('exclude', ['.env*', '*.pem', 'secrets/**']);
 }
 
 /**
- * A chat path against `magipilot.exclude` (phase-2.md D4, phase-2-hardening.md H8). The filter
- * has already decoded `file:` URIs; `kind` says whether the path came from a diff header.
+ * The file-system side of the chat filters (docs/plans/phase-5-windows.md P2): Node's file system
+ * and the open workspace.
  */
+const pathOracle = createPathOracle({
+  fs: NODE_ORACLE_FS,
+  patterns: excludePatterns,
+  options: () => platformExcludeOptions(),
+  folders: () => (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
+  asRelativePath: (path) => vscode.workspace.asRelativePath(vscode.Uri.file(path), false),
+  gitRoots: () => gitRepositoryRoots().map((root) => root.fsPath),
+});
+
+/** A chat path against `magipilot.exclude` (phase-2.md D4, phase-2-hardening.md H8). */
 function isExcludedPath(path: string, kind: PathKind): boolean {
-  const patterns = excludePatterns();
-  const options = platformExcludeOptions();
-  const matches = (candidate: string): boolean =>
-    isExcluded(excludeMatchPath(candidate), patterns, options);
-  if (matches(path)) return true;
-  if (isAbsolute(path)) {
-    // A path cut short by an odd file name (a quote, `>` or a line break in it) names no real
-    // file; such metadata cannot be trusted, so it counts as excluded (inspection P2-I011). An
-    // element's path attribute is not file metadata (`<Route path="/dashboard">`): patterns only.
-    if (!existsSync(path)) return kind !== 'element';
-    // A symlinked alias of an excluded file (H8d).
-    try {
-      const real = realpathSync(path);
-      return real !== path && matches(real);
-    } catch {
-      return true;
-    }
-  }
-  // Diff paths are relative to their repository, which may sit below the workspace root
-  // (inspection P2-I009). Attachment ids are not, so they are not joined (H8e, red-team case 04).
-  if (kind !== 'diff') return false;
-  // Every repository counts, so a repository inside an excluded folder also excludes the diffs of
-  // the others with the same relative path (case 04, a documented cost). Dropping a repository
-  // because the path is missing from its disk or from the Git extension's cached state would let
-  // the removed lines of a file deleted there through (security review of `ff6bdfc`).
-  return gitRepositoryRoots().some((root) => matches(vscode.Uri.joinPath(root, path).fsPath));
+  return pathOracle.isExcludedPath(path, kind);
 }
 
-/**
- * The names (`matchKey` form) of id-only attachments to remove: a workspace file with that name
- * is excluded, also through a symlink with another name, since `isExcludedPath` tests the
- * realpath (phase-2-followup.md, HARD-I013). Failures and caps count as excluded.
- */
-function resolveAttachmentNames(names: readonly string[], log: Log): Promise<ReadonlySet<string>> {
+/** The id-only attachment names to remove (HARD-I013), over the workspace folders. */
+function attachmentNames(names: readonly string[], log: Log): Promise<ReadonlySet<string>> {
   const folders = vscode.workspace.workspaceFolders ?? [];
-  const options = platformExcludeOptions();
-  // findFiles follows symlinks only with search.followSymlinks; with it off an alias with
-  // another name is not found, so every name counts as excluded (FOLLOWUP-I005).
-  const followsSymlinks = folders.every(
-    (folder) =>
-      vscode.workspace.getConfiguration('search', folder.uri).get<boolean>('followSymlinks') !==
-      false,
-  );
-  if (!followsSymlinks) {
-    log.warn('binary attachments removed: search.followSymlinks is off', { names: names.length });
-    return Promise.resolve(new Set(names.map((name) => matchKey(name, options))));
-  }
-  return resolveExcludedNames(
-    names,
-    async (glob, max) => {
-      const paths: string[] = [];
-      let cut = false;
-      for (const folder of folders) {
-        // `null`: files.exclude must not hide a file from the lookup (HARD-R002).
-        const uris = await vscode.workspace.findFiles(
-          new vscode.RelativePattern(folder, glob),
-          null,
-          max,
-        );
-        if (uris.length >= max) cut = true;
-        for (const uri of uris) if (uri.scheme === 'file') paths.push(uri.fsPath);
-      }
-      return { paths, cut };
-    },
-    (path) => isExcludedPath(path, 'attachment'),
-    options,
-  );
+  return resolveAttachmentNames(names, {
+    folders: folders.map((folder) => ({
+      fsPath: folder.uri.fsPath,
+      // The raw value: `resolveAttachmentNames` classifies it (LINKOUT-6, round 19; booleans only).
+      followsSymlinks: vscode.workspace
+        .getConfiguration('search', folder.uri)
+        .get<unknown>('followSymlinks'),
+    })),
+    // `null`: files.exclude must not hide a file from the lookup (HARD-R002).
+    findFiles: (folder, glob, max) =>
+      vscode.workspace.findFiles(new vscode.RelativePattern(folders[folder]!, glob), null, max),
+    isExcludedPath: (path) => isExcludedPath(path, 'attachment'),
+    options: platformExcludeOptions(),
+    warn: (event, meta) => log.warn(event, meta),
+    // A folder opened through a mapped drive, or at or below a link to a share, is on a share too
+    // (asked on Windows only; the link walk comes first, WIN-005). On Windows the same calls make
+    // P16's scan of each folder before the search; without them the lookup searches no folder.
+    fs: NODE_FOLDER_FS,
+  });
 }
 
 /**
- * The checker of one chat request for the string values of tool call inputs against
- * `magipilot.exclude` (phase-4-tools.md T8): `toolInputChecker` over the workspace folders, with
- * the chat matcher and the excluded files the content net found.
+ * What the checker of one chat request for the string values of tool call inputs against
+ * `magipilot.exclude` reads (phase-4-tools.md T8): the oracle's lookups over the workspace folders,
+ * with the chat matcher, and the excluded files the content net found. The composition itself is
+ * `toolInputVerdicts` in `toolInput.ts` (docs/plans/phase-5c-windows-tools.md D-l).
  */
-function toolInputCheckerFor(
-  guard: ExcludedContent,
-  commands: readonly string[] | undefined,
-): (value: string, command: boolean) => boolean {
-  const patterns = excludePatterns();
-  const options = platformExcludeOptions();
-  const files = {
-    roots: (vscode.workspace.workspaceFolders ?? [])
-      .filter((folder) => folder.uri.scheme === 'file')
-      .map((folder) => folder.uri.fsPath),
-    realpath: (path: string): string | undefined => {
-      try {
-        return realpathSync(path);
-      } catch {
-        return undefined;
-      }
-    },
-    isDirectory: (path: string): boolean => {
-      try {
-        return statSync(path).isDirectory();
-      } catch {
-        return false;
-      }
-    },
-    readdir: (path: string): string[] | undefined => {
-      try {
-        return readdirSync(path);
-      } catch {
-        return undefined;
-      }
-    },
-  };
-  // The folders the conversation's command lines change to (phase-4-hardening.md AC6 b).
-  const folders = commandFolders(commands, files);
-  return toolInputChecker({
-    ...files,
-    matches: (path) =>
-      isExcluded(isAbsolute(path) ? excludeMatchPath(path) : path, patterns, options),
+function toolInputRequestFor(guard: ExcludedContent, log: Log): ToolInputRequest {
+  return {
+    // The oracle's lookups: none reaches a network path (docs/plans/phase-5-windows.md P3, P6). On
+    // Windows a command line is read by the Windows readings too (phase 5c, P8 removed).
+    toolDeps: () =>
+      pathOracle.toolDeps(
+        (vscode.workspace.workspaceFolders ?? [])
+          .filter((folder) => folder.uri.scheme === 'file')
+          .map((folder) => folder.uri.fsPath),
+      ),
     // A cut discovery: wildcards, directories and every command line fail closed.
     excludedPaths: guard.paths,
     excludedPathsComplete: guard.pathsComplete === true,
-    key: (text) => matchKey(text, options),
-    commandFolders: folders.folders,
-    foldersUnknown: folders.unknown,
-  });
+    // Tier A's input (phase-5c §3.3): Y's own "a pattern is set" test, through its helper.
+    patternSet: patternsSet(excludePatterns()),
+    // Windows (W15): the fixed word and its meta only.
+    log: (event, meta) => log.warn(event, meta),
+    ...(readerFault !== undefined ? { fault: readerFault } : {}),
+  };
+}
+
+/**
+ * Writes a boolean setting where its effective value comes from: a workspace value overrides the
+ * user value, so writing Global would change nothing (inspection P1-I011; phase-6-chat-switch D2).
+ */
+async function writeSwitch(key: string, value: boolean): Promise<void> {
+  const fromWorkspace = config().inspect<boolean>(key)?.workspaceValue;
+  await config().update(
+    key,
+    value,
+    fromWorkspace !== undefined
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global,
+  );
 }
 
 function chatSettings(): ChatSettings {
   const c = config();
   return {
+    enabled: c.get('chat.enabled', true),
     claudeModels: c.get<string[]>('chat.claude.models', []),
     codexModels: c.get<string[]>('chat.codex.models', []),
     claudePath: c.get('claude.path', 'claude') || 'claude',
@@ -419,13 +441,27 @@ const CLAUDE_WINDOWS_KEY = 'magipilot.chat.claudeWindows';
 
 export function activate(context: vscode.ExtensionContext): TestApi | undefined {
   const testMode = process.env.MAGIPILOT_TEST === '1';
+  // L9: the test API counts every warning Magipilot shows, whichever module shows it.
+  const warnings = testMode ? countWarnings() : () => -1;
 
   // Faz 0 echo models: only for the probe and the integration tests (D7).
   const probeLog = new ProbeLog(process.env.MAGIPILOT_PROBE_LOG);
   const echo = new EchoChatProvider(probeLog, testMode || !!process.env.MAGIPILOT_PROBE_LOG);
 
-  const log = new Log(() => config().get('log.debugContent', false));
-  processes = new ProcessRegistry();
+  // Every line written, for the test API only (logLines, Z14).
+  const logLines: string[] = [];
+  const log = new Log(
+    () => config().get('log.debugContent', false),
+    testMode ? (line) => void logLines.push(line) : undefined,
+  );
+  // R6: why a CLI was not started, as fixed words (the reason and claude, codex or other); never
+  // the path or the setting value (rule 7). L9: a CLI tree not shown clean, as pid and reason. L7
+  // (round 22): the folders dispose could not remove within its bound, as numbers.
+  processes = new ProcessRegistry({
+    onNotStarted: cliNotStartedLog(log),
+    onLeak: cliLeakLog(log),
+    onFoldersLeft: cliFoldersLeftLog(log),
+  });
   backends = new BackendRegistry({
     platform: process.platform,
     isTrusted: () => vscode.workspace.isTrusted,
@@ -447,6 +483,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     status,
     imports: new ImportContext(importFs, importOptions),
     settings: inlineSettings,
+    // On Windows a document's native real path is matched too (P10); undefined elsewhere. One
+    // listing memo per synchronous stretch of the provider (WIN-PERF-1, round 19).
+    realPaths: () => pathOracle.inlineRealPaths(),
   });
   // Creating or deleting a source file may change what an import resolves to: completions made
   // with signatures are dropped (phase-3-context C10). Edits are checked on each cache hit.
@@ -480,10 +519,27 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     refreshAfterIndex?: boolean;
     holdModelsMs?: number;
   } = {};
+  /** The meta of each `exclude index` line (test API only; meta, no path). */
+  const indexLines: Record<string, unknown>[] = [];
+  /** Each drop or invalidation of the index (test API only; fixed words and numbers, round 22). */
+  const indexInvalidations: Record<string, unknown>[] = [];
+  /** The barrier file's name, lower case (test API only, round 22). */
+  let indexWatchProbe: string | undefined;
+  /** The reason words of each refused chat request (test API only; fixed words). */
+  const refusedLines: { reasons: readonly string[] }[] = [];
   const excludedIndex = new ExcludedContentIndex({
     patterns: excludePatterns,
     options: () => platformExcludeOptions(),
     log,
+    ...(testMode
+      ? {
+          onIndexLine: (meta) => void indexLines.push({ ...meta }),
+          onInvalidation: (meta) => void indexInvalidations.push({ ...meta }),
+          isWatchProbe: (uri) =>
+            indexWatchProbe !== undefined &&
+            uri.path.slice(uri.path.lastIndexOf('/') + 1).toLowerCase() === indexWatchProbe,
+        }
+      : {}),
     onTruncated: () => {
       const key = JSON.stringify(excludePatterns());
       if (warnedPatterns.has(key)) return;
@@ -496,7 +552,7 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
   });
   // Chat models from the CLIs themselves (phase-4-models.md M1, M4): no model call. The last
-  // good list per CLI and path is kept in globalState, ids and display names only (M2).
+  // good list per CLI and path is kept in globalState: the sanitized fields only (M2).
   const registryForProbes = processes;
   /** The latest discovery events, meta only (test API). */
   const discoveryEvents: object[] = [];
@@ -512,12 +568,21 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     store: {
       get: (key) => storedModels()[key],
       set: (key, models: DiscoveredModel[]) => {
-        // The sanitized fields, effort levels and windows included (phase-4-effort.md E4,
-        // phase-4-context.md W6).
+        // The sanitized fields, effort levels, windows and the description included
+        // (phase-4-effort.md E4, phase-4-context.md W6, phase-6-model-card.md C5).
         const kept = models.map(
-          ({ id, displayName, efforts, defaultEffort, contextWindow, maxContextWindow }) => ({
+          ({
             id,
             displayName,
+            description,
+            efforts,
+            defaultEffort,
+            contextWindow,
+            maxContextWindow,
+          }) => ({
+            id,
+            displayName,
+            ...(description ? { description } : {}),
             ...(efforts ? { efforts } : {}),
             ...(defaultEffort ? { defaultEffort } : {}),
             ...(contextWindow ? { contextWindow } : {}),
@@ -527,11 +592,15 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
         void context.globalState.update(DISCOVERED_MODELS_KEY, { ...storedModels(), [key]: kept });
       },
     },
-    onChange: () => chat?.modelsChanged(),
+    // A change in descriptions only refreshes the cards; it cannot shrink a budget, so a request
+    // being prepared goes on (phase-6-model-card.md C5, plan review P6-R001).
+    onChange: (relevant) => chat?.modelsChanged(relevant),
     // Claude's privacy setting changes its answer for real (3 models instead of 12): a shorter
     // list under another value is taken at once (P4DF-006).
     environment: (cli) =>
       cli === 'claude' && chatSettings().disableNonessentialTraffic ? 'private' : '',
+    // No probe while the chat models are off, also for a retry queued before (D3a).
+    enabled: () => chatSettings().enabled !== false,
     log: (event) => {
       discoveryEvents.push(event);
       if (discoveryEvents.length > 50) discoveryEvents.shift();
@@ -564,6 +633,15 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
   });
   // The last notice shown for a chosen context size (phase-4-sizes.md S9; tests read it).
   let lastChatNotice: string | undefined;
+  // What the chat switch and the commit-message command showed (tests read them).
+  const switchNotices: string[] = [];
+  const switchNotice = (text: string, warning = false): void => {
+    switchNotices.push(text);
+    if (switchNotices.length > 20) switchNotices.shift();
+    void (warning
+      ? vscode.window.showWarningMessage(text)
+      : vscode.window.showInformationMessage(text));
+  };
   chat = new ChatProvider({
     notify: (text) => {
       lastChatNotice = text;
@@ -597,9 +675,17 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       if (faults.refreshAfterIndex) chat?.refresh();
       return index;
     },
-    resolveNames: (names) => resolveAttachmentNames(names, log),
+    resolveNames: (names) => attachmentNames(names, log),
     exclusionGeneration: () => (faults.unstable ? ++exclusionGeneration : exclusionGeneration),
-    toolInputChecker: toolInputCheckerFor,
+    // Policy Y on win32 only in this phase (P16, "Content coverage under Y"; §9, "Content
+    // coverage off win32"): the provider itself holds no platform condition (A3).
+    coverageEnforced: () => process.platform === 'win32',
+    excludePatterns: excludePatterns,
+    indexClock: () => excludedIndex.now(),
+    ...(testMode
+      ? { onRefused: (reasons) => void refusedLines.push({ reasons: [...reasons] }) }
+      : {}),
+    toolInputVerdicts: (guard, calls) => toolInputVerdicts(toolInputRequestFor(guard, log), calls),
     echo,
   });
   const chatProvider = chat;
@@ -619,7 +705,8 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     excludedIndex,
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       exclusionGeneration++;
-      excludedIndex.invalidate();
+      excludedIndex.invalidate('folders');
+      chatProvider.exclusionsChanged();
     }),
     // One vendor per CLI: one tab each in the model picker (phase-4-context.md G1).
     vscode.lm.registerLanguageModelChatProvider(
@@ -631,9 +718,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       chatProvider.forVendor('codex-cli'),
     ),
     { dispose: () => windows.dispose() },
-    vscode.commands.registerCommand(COMMIT_ROUTING_COMMAND, async (modelId?: string) =>
-      useForCommitMessages(await chatProvider.currentModels(), modelId),
-    ),
+    vscode.commands.registerCommand(COMMIT_ROUTING_COMMAND, async (modelId?: string) => {
+      // Off: no model to route to; say so instead of "add model ids" (D6).
+      if (chatSettings().enabled === false) {
+        switchNotice(CHAT_OFF_MESSAGE, true);
+        return undefined;
+      }
+      return useForCommitMessages(await chatProvider.currentModels(), modelId);
+    }),
+    vscode.commands.registerCommand(CHAT_OFF_COMMAND, async () => {
+      await writeSwitch('chat.enabled', false);
+      switchNotice(
+        'Magipilot: chat models turned off. Run "Magipilot: Turn Chat Models On" to bring them back.',
+      );
+    }),
+    vscode.commands.registerCommand(CHAT_ON_COMMAND, async () => {
+      await writeSwitch('chat.enabled', true);
+      switchNotice('Magipilot: chat models turned on.');
+    }),
     vscode.workspace.onDidGrantWorkspaceTrust(() => chatProvider.refresh()),
     vscode.commands.registerCommand('magipilot.spike.showProbeLog', () => probeLog.show()),
     // Internal: lets the probe drain in-flight requests between steps.
@@ -642,18 +744,9 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       [{ scheme: 'file' }, { scheme: 'untitled' }],
       provider,
     ),
-    vscode.commands.registerCommand(TOGGLE_COMMAND, async () => {
-      // Write where the effective value comes from: a workspace value overrides the user value,
-      // so writing Global would change nothing (inspection P1-I011).
-      const fromWorkspace = config().inspect<boolean>('inline.enabled')?.workspaceValue;
-      await config().update(
-        'inline.enabled',
-        !inlineSettings().enabled,
-        fromWorkspace !== undefined
-          ? vscode.ConfigurationTarget.Workspace
-          : vscode.ConfigurationTarget.Global,
-      );
-    }),
+    vscode.commands.registerCommand(TOGGLE_COMMAND, () =>
+      writeSwitch('inline.enabled', !inlineSettings().enabled),
+    ),
     vscode.commands.registerCommand('magipilot.triggerInline', () =>
       vscode.commands.executeCommand('editor.action.inlineSuggest.trigger'),
     ),
@@ -670,11 +763,19 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       log.info('stats reset', {});
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (!event.affectsConfiguration('magipilot')) return;
-      if (event.affectsConfiguration('magipilot.exclude')) {
+      const affects = (section: string): boolean => event.affectsConfiguration(section);
+      // Before the early return below (P16, "The followSymlinks-off gap"): a change of
+      // `search.followSymlinks` (any scope, a repository's own .vscode/settings.json included)
+      // changes what the index's search finds (and, on win32, which folders are searched and how
+      // each is scanned), so the next request builds again; `magipilot.exclude` does too, as
+      // before. On every platform (step 7b close-out, security review of commit 2b): an index
+      // built under the old setting fails open, and a rebuild is cheap.
+      if (invalidatesIndex(affects)) {
         exclusionGeneration++;
-        excludedIndex.invalidate();
+        excludedIndex.invalidate('settings');
       }
+      if (!affects('magipilot')) return;
+      if (affects('magipilot.exclude')) chatProvider.exclusionsChanged();
       if (
         event.affectsConfiguration('magipilot.chat') ||
         event.affectsConfiguration('magipilot.claude') ||
@@ -709,15 +810,34 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     metrics,
     watchdogPid: () => processes?.watchdogPid,
     startedGroups: () => processes?.startedGroups() ?? [],
+    startedLeaders: () => processes?.startedLeaders() ?? [],
+    warningCount: () => warnings(),
+    forceSyncTreeKill: () => processes?.forceSyncTreeKill(),
+    treeKills: () => processes?.treeKills() ?? { mode: 'sync', sync: 0, async: 0 },
     statusState: () => status.state,
     chatRecords: () => chatProvider.records,
+    requestShapes: () => chatProvider.requestShapes,
     chatInFlight: () => chatProvider.inFlight,
     chatPartsInFlight: () => chatProvider.partsInFlight,
-    invalidateExcludedIndex: () => excludedIndex.invalidate(),
+    invalidateExcludedIndex: () => excludedIndex.invalidate('api'),
+    excludeIndexEvents: () => indexLines,
+    excludeIndexInvalidations: () => indexInvalidations,
+    setExcludeIndexWatchProbe: (name) => {
+      indexWatchProbe = name?.toLowerCase();
+    },
+    chatRefusedEvents: () => refusedLines,
+    toolInputExcluded: async (value) =>
+      toolValueExcluded(toolInputRequestFor(await excludedIndex.get(), log), value),
     chatHiddenNotices: () => chatProvider.hiddenModelNotices,
     statsHtml: () => statsPanel.html,
     echoRequestSizes: () => echo.sizes,
     chatCliCallsStarted: () => chatProvider.cliCallsStarted,
+    chatForbiddenToolRefusals: () => chatProvider.forbiddenToolRefusals,
+    setReaderFault: (fault) => {
+      readerFault = fault;
+    },
+    logLines: () => logLines,
+    auditLeaks: () => processes?.auditLeaks() ?? Promise.resolve([]),
     chatModelInfo: () =>
       Promise.resolve(
         chatProvider.provideLanguageModelChatInformation(
@@ -746,9 +866,24 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
     },
     windowEvents: () => [...windowEvents],
     forgetChatModels: () => chatProvider.forgetOfferedModels(),
-    notifyModelsChanged: () => chatProvider.modelsChanged(),
+    notifyModelsChanged: (mayShrink) => chatProvider.modelsChanged(mayShrink),
     migrateUtilityModels: () => migrateUtilityModels(log),
     lastChatNotice: () => lastChatNotice,
+    chatRequestAs: async (model, text) => {
+      try {
+        await chatProvider.provideLanguageModelChatResponse(
+          model,
+          [conversationMessage({ role: 'user', text })],
+          { tools: [], toolMode: vscode.LanguageModelChatToolMode.Auto },
+          { report: () => undefined },
+          new vscode.CancellationTokenSource().token,
+        );
+        return undefined;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    },
+    chatSwitchNotices: () => [...switchNotices],
     chatConversation: async (modelId, configuration, turns, tools) => {
       const token = new vscode.CancellationTokenSource().token;
       const found = (
@@ -805,6 +940,27 @@ export function activate(context: vscode.ExtensionContext): TestApi | undefined 
       chatProvider.refresh();
     },
   };
+}
+
+/**
+ * Test mode only (L9): wraps `vscode.window.showWarningMessage` so the test API can count the
+ * warnings every module shows. Returns the counter, or a counter of -1 when the API object does
+ * not take the wrapper.
+ */
+function countWarnings(): () => number {
+  let shown = 0;
+  const window = vscode.window as { showWarningMessage: (...args: unknown[]) => unknown };
+  const original = window.showWarningMessage;
+  const wrapped = (...args: unknown[]): unknown => {
+    shown += 1;
+    return original.apply(vscode.window, args);
+  };
+  try {
+    window.showWarningMessage = wrapped;
+  } catch {
+    return () => -1;
+  }
+  return window.showWarningMessage === wrapped ? () => shown : () => -1;
 }
 
 /** Kills every CLI process (pools included) and closes the watchdog (AGENTS rule 8). */

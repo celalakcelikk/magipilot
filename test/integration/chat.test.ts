@@ -4,13 +4,16 @@ import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { failureMessage } from '../../src/core/backends/failures';
 import { CHAT_PREAMBLE } from '../../src/features/chat/messages';
+import { CHAT_OFF_MESSAGE } from '../../src/features/chat/provider';
 import type { TestApi } from '../../src/extension';
+import { fakeCliCommand } from '../../scripts/lib/fakeCli.mjs';
 
-const FAKE = resolve(__dirname, '../../../test/fixtures/fake-cli/fake-cli.mjs');
+// The .mjs on POSIX, out/test/fake-cli/fake-cli.exe on win32 (docs/plans/phase-5-windows.md T2).
+const FAKE = fakeCliCommand(resolve(__dirname, '../../..'));
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 interface FakeEntry {
@@ -91,7 +94,7 @@ describe('Magipilot chat provider (fake CLI)', () => {
   });
 
   afterEach(() => {
-    rmSync(logDir, { recursive: true, force: true });
+    rmSync(logDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
   after(async () => {
@@ -191,6 +194,43 @@ describe('Magipilot chat provider (fake CLI)', () => {
     assert.equal(alive, false, 'the fake CLI survived the cancellation');
   });
 
+  it('stops a Codex request whose exclusions change while it prepares, before the CLI reads it (B4-I001)', async () => {
+    process.env.FAKE_CLI_MODE = 'prompt-hang';
+    const global = vscode.ConfigurationTarget.Global;
+    try {
+      const pending = collect(await modelById('codex-cli.fake-c'), [
+        vscode.LanguageModelChatMessage.User('prepared under the old exclusions'),
+      ]);
+      let checking = false;
+      for (let i = 0; i < 50 && !checking; i++) {
+        await sleep(100);
+        checking = requests().some((e) => (e as { promptInput?: boolean }).promptInput === true);
+      }
+      assert.ok(checking, 'the tool check never started');
+      await config().update('exclude', ['b4-i001/**'], global);
+      await assert.rejects(pending, /exclusion settings changed while the request ran/);
+      assert.ok(!requests().some((e) => e.args[0] === 'exec'), 'the prompt reached codex exec');
+    } finally {
+      process.env.FAKE_CLI_MODE = 'ok';
+      await config().update('exclude', undefined, global);
+    }
+  });
+
+  it('records the effort Codex ran at when the picker gives none (B4-I002)', async () => {
+    await collect(await modelById('codex-cli.fake-c'), [vscode.LanguageModelChatMessage.User('e')]);
+    const api = await vscode.extensions
+      .getExtension<TestApi>('celalakcelikk.magipilot')!
+      .activate();
+    const record = api.chatRecords().at(-1)!;
+    assert.equal(record.modelId, 'codex-cli.fake-c');
+    // A configured model with discovery off has no effort schema: `magipilot.codex.effort` runs.
+    assert.equal(record.effort, 'low');
+    const exec = requests()
+      .filter((e) => e.args[0] === 'exec')
+      .at(-1)!;
+    assert.ok(exec.args.includes('model_reasoning_effort="low"'), exec.args.join(' '));
+  });
+
   it('never sends an excluded attachment to the CLI; attachments before it go through (AGENTS rule 6)', async () => {
     process.env.FAKE_CLI_STDIN_MARKERS = 'ENV_SECRET_MARK,KEEP_MARK';
     // Real files of the test workspace: attachment paths that name no file count as excluded.
@@ -198,11 +238,11 @@ describe('Magipilot chat provider (fake CLI)', () => {
     const attachments = [
       '<attachments>',
       '<attachment id="a.ts">',
-      `// filepath: ${root}/src/a.ts`,
+      `// filepath: ${join(root, 'src', 'a.ts')}`,
       'export const a = 1; // KEEP_MARK',
       '</attachment>',
       '<attachment id=".env">',
-      `// filepath: ${root}/.env`,
+      `// filepath: ${join(root, '.env')}`,
       'API_KEY=ENV_SECRET_MARK',
       '</attachment>',
       '</attachments>',
@@ -223,12 +263,12 @@ describe('Magipilot chat provider (fake CLI)', () => {
     // A file named `key">` + line break + `prod.pem`, serialised without escaping.
     const text = [
       '<attachment id="b.ts">',
-      `// filepath: ${root}/src/b.ts`,
+      `// filepath: ${join(root, 'src', 'b.ts')}`,
       'ODD_KEEP_MARK',
       '</attachment>',
       '<attachment id="key">',
       'prod.pem">',
-      `// filepath: ${root}/key">`,
+      `// filepath: ${join(root, 'key">')}`,
       'prod.pem',
       'ODD_NAME_SECRET_MARK',
       '</attachment>',
@@ -271,7 +311,8 @@ describe('Magipilot chat provider (fake CLI)', () => {
       assert.deepEqual(entry.stdinMarkers, { NESTED_SECRET_MARK: false, NESTED_KEEP_MARK: true });
     } finally {
       await config().update('exclude', undefined, global);
-      rmSync(nested.fsPath, { recursive: true, force: true });
+      // Retries: on Windows Git's files can stay held for a moment (T10).
+      rmSync(nested.fsPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });
 
@@ -509,6 +550,35 @@ describe('Magipilot chat provider (fake CLI)', () => {
         maxContextWindowTokens?: number;
       };
       assert.equal(sol.maxContextWindowTokens, 459_000);
+      // The card (phase-6-model-card.md C1, C2): the CLI's own line as the description, the plan
+      // line as an info map, and nothing that reads as a price.
+      type Card = vscode.LanguageModelChatInformation & { infoText?: Record<string, string> };
+      const card = (id: string): Card => info.find((m) => m.id === id)!;
+      assert.equal(card('claude-cli.sonnet').tooltip, 'Most efficient for simpler tasks');
+      assert.equal(
+        card('codex-cli.gpt-6-luna').tooltip,
+        'Fast and affordable model for easier tasks.',
+      );
+      assert.equal(card('claude-cli.fake-a').tooltip, 'fake-a through Claude Code');
+      assert.deepEqual(card('claude-cli.sonnet').infoText, {
+        plan: 'Billed to your Claude Code sign-in (Claude plan or API key), not to Copilot. Higher effort and a larger context cost more.',
+      });
+      assert.deepEqual(card('codex-cli.gpt-6-luna').infoText, {
+        plan: 'Billed to your Codex sign-in (ChatGPT plan or API key), not to Copilot. Higher effort and a larger context cost more.',
+      });
+      for (const model of info.filter((m) => m.id.includes('-cli.'))) {
+        for (const field of [
+          'pricing',
+          'inputCost',
+          'outputCost',
+          'cacheCost',
+          'cacheWriteCost',
+          'priceCategory',
+          'multiplierNumeric',
+        ]) {
+          assert.ok(!(field in model), `${model.id} has ${field}`);
+        }
+      }
       // No user message reached the Claude probe, and its environment followed the setting.
       const asked = entries().filter((e) => (e as { initialized?: boolean }).initialized);
       assert.ok(asked.length > 0);
@@ -537,6 +607,13 @@ describe('Magipilot chat provider (fake CLI)', () => {
         (e) => e.args.includes('--model') && e.args.includes('opus'),
       )!.args;
       assert.ok(!claudeArgs.includes('--effort'), claudeArgs.join(' '));
+      // The record says so too, and that it is the model's default (phase-6-codex-isolation C12).
+      const api = await vscode.extensions
+        .getExtension<TestApi>('celalakcelikk.magipilot')!
+        .activate();
+      const record = api.chatRecords().findLast((r) => r.modelId === 'codex-cli.gpt-6-luna');
+      assert.equal(record?.effort, 'medium');
+      assert.equal(record?.effortDefault, true);
     });
   });
 
@@ -567,6 +644,9 @@ describe('Magipilot chat provider (fake CLI)', () => {
         { reasoningEffort: 'xhigh' },
         'hi',
       );
+      // A level other than the default is recorded as such (phase-6-codex-isolation C12).
+      assert.equal(api.chatRecords().at(-1)?.effort, 'xhigh');
+      assert.equal(api.chatRecords().at(-1)?.effortDefault, undefined);
       // Not one of gpt-6-luna's levels: its default, medium.
       await api.chatRequestWithConfiguration(
         'codex-cli.gpt-6-luna',
@@ -582,7 +662,7 @@ describe('Magipilot chat provider (fake CLI)', () => {
     });
   });
 
-  it('uses the chosen effort in a tool-mode turn too (P4E-I001)', async () => {
+  it('uses the chosen effort in a tool-mode turn too (P4E-I001)', async function () {
     const api = await vscode.extensions
       .getExtension<TestApi>('celalakcelikk.magipilot')!
       .activate();
@@ -760,7 +840,11 @@ describe('Magipilot chat provider (fake CLI)', () => {
         api.setExclusionFaults({ holdMs: 1_500 });
         const pending = collect(luna, [vscode.LanguageModelChatMessage.User('hi')]);
         await sleep(300);
-        await config().update('codex.path', `${dirname(FAKE)}/./${basename(FAKE)}`, global);
+        await config().update(
+          'codex.path',
+          `${dirname(FAKE)}${sep}.${sep}${basename(FAKE)}`,
+          global,
+        );
         await assert.rejects(pending, /chat settings changed while the request was prepared/);
         assert.equal(execCalls().length, before);
         await config().update('codex.path', FAKE, global);
@@ -780,6 +864,21 @@ describe('Magipilot chat provider (fake CLI)', () => {
           /model's information changed while the request was prepared/,
         );
         assert.equal(execCalls().length, before);
+        // 2c. Only the descriptions change meanwhile (a list that gains them): no budget can have
+        //     shrunk, so the request goes out (phase-6-model-card.md C5, plan review P6-R001).
+        await infoWhen(
+          (found) => found.get('codex-cli.gpt-6-luna')?.maxContextWindowTokens === 812_400,
+        );
+        const described = collect(await modelById('codex-cli.gpt-6-luna'), [
+          vscode.LanguageModelChatMessage.User('hi'),
+        ]);
+        await sleep(300);
+        api.notifyModelsChanged(false);
+        await described;
+        // One process went out (the fake logs its start and its stdin's end as two entries).
+        const fresh = execCalls().slice(before);
+        assert.ok(fresh.length > 0, 'the request was not sent');
+        assert.equal(new Set(fresh.map((e) => e.pid)).size, 1);
         api.setExclusionFaults({});
         // Settled again, the request goes out with the window argument of its model.
         await infoWhen(
@@ -968,5 +1067,121 @@ describe('Magipilot chat provider (fake CLI)', () => {
       await config().update('chat.claude.models', ['fake-a', 'fake-b'], global);
       await config().update('chat.codex.models', ['fake-c'], global);
     }
+  });
+
+  describe('the chat switch (phase-6-chat-switch.md)', () => {
+    const global = vscode.ConfigurationTarget.Global;
+    const workspace = vscode.ConfigurationTarget.Workspace;
+    const testApi = async (): Promise<TestApi> =>
+      vscode.extensions.getExtension<TestApi>('celalakcelikk.magipilot')!.activate();
+    const cliIds = async (): Promise<string[]> =>
+      (await models()).map((m) => m.id).filter((id) => id.includes('-cli.'));
+    /** Waits until the fake CLI has logged nothing new for a second (background reads done). */
+    const quiet = async (): Promise<void> => {
+      let count = -1;
+      for (let i = 0; i < 100; i++) {
+        const now = entries().length;
+        if (now === count) return;
+        count = now;
+        await sleep(1000);
+      }
+    };
+
+    afterEach(async () => {
+      await config().update('chat.enabled', undefined, workspace);
+      await config().update('chat.enabled', undefined, global);
+    });
+
+    it('off hides the CLI models, starts no CLI and refuses a request; on brings them back (C2-C4, C9)', async () => {
+      const api = await testApi();
+      await modelById('claude-cli.fake-a');
+      const info = (await api.chatModelInfo()).find((m) => m.id === 'claude-cli.fake-a');
+      assert.ok(info, 'claude-cli.fake-a not offered before the switch');
+      const notices = [...api.chatHiddenNotices()];
+      await quiet();
+      await vscode.commands.executeCommand('magipilot.turnChatModelsOff');
+      assert.equal(config().inspect('chat.enabled')?.globalValue, false);
+      // Only what starts after the switch counts.
+      rmSync(logFile, { force: true });
+      for (let i = 0; i < 50 && (await cliIds()).length > 0; i++) await sleep(100);
+      assert.deepEqual(await cliIds(), []);
+      const listed = (await api.chatModelInfo()).map((m) => m.id);
+      assert.deepEqual(
+        listed.filter((id) => id.includes('-cli.')),
+        [],
+      );
+      // The echo models (test mode) are not CLI models and stay (D5).
+      assert.ok(
+        listed.some((id) => id.startsWith('magipilot-echo')),
+        `echo models missing: ${listed.join(', ')}`,
+      );
+      // VS Code may still hold the old list: a request is refused before any CLI starts (D4).
+      assert.equal(await api.chatRequestAs(info, 'hi'), CHAT_OFF_MESSAGE);
+      await sleep(1000);
+      assert.deepEqual(entries(), [], 'a CLI started while the chat models were off');
+      assert.deepEqual([...api.chatHiddenNotices()], notices);
+
+      await vscode.commands.executeCommand('magipilot.turnChatModelsOn');
+      assert.equal(config().inspect('chat.enabled')?.globalValue, true);
+      await modelById('claude-cli.fake-a');
+      await modelById('codex-cli.fake-c');
+      assert.deepEqual(api.chatSwitchNotices().slice(-2), [
+        'Magipilot: chat models turned off. Run "Magipilot: Turn Chat Models On" to bring them back.',
+        'Magipilot: chat models turned on.',
+      ]);
+    });
+
+    it('a request running when the models are turned off ends, and its CLI process is gone (C4)', async () => {
+      const model = await modelById('claude-cli.fake-a');
+      await quiet();
+      process.env.FAKE_CLI_MODE = 'hang';
+      const settled = collect(model, [vscode.LanguageModelChatMessage.User('slow')]).then(
+        () => 'ended',
+        () => 'refused',
+      );
+      let hung: FakeEntry | undefined;
+      for (let i = 0; i < 50 && !hung; i++) {
+        await sleep(100);
+        hung = requests().find((e) => e.hung || e.answered === false);
+      }
+      assert.ok(hung, 'the fake CLI never received the request');
+      await vscode.commands.executeCommand('magipilot.turnChatModelsOff');
+      const outcome = await Promise.race([settled, sleep(10_000).then(() => 'still running')]);
+      assert.notEqual(outcome, 'still running');
+      let alive = true;
+      for (let i = 0; i < 50 && alive; i++) {
+        await sleep(100);
+        try {
+          process.kill(hung.pid, 0);
+        } catch {
+          alive = false;
+        }
+      }
+      assert.equal(alive, false, 'the fake CLI survived turning the chat models off');
+    });
+
+    it('the commands write where the effective value comes from (D2)', async () => {
+      await config().update('chat.enabled', true, workspace);
+      await vscode.commands.executeCommand('magipilot.turnChatModelsOff');
+      assert.equal(config().inspect('chat.enabled')?.workspaceValue, false);
+      assert.equal(config().inspect('chat.enabled')?.globalValue, undefined);
+      await vscode.commands.executeCommand('magipilot.turnChatModelsOn');
+      assert.equal(config().inspect('chat.enabled')?.workspaceValue, true);
+      assert.equal(config().inspect('chat.enabled')?.globalValue, undefined);
+    });
+
+    it('the commit-message command says the models are off and changes no setting (D6)', async () => {
+      const api = await testApi();
+      const chat = vscode.workspace.getConfiguration('chat');
+      await config().update('chat.enabled', false, global);
+      const result = await vscode.commands.executeCommand(
+        'magipilot.useForCommitMessages',
+        'claude-cli.fake-a',
+      );
+      assert.equal(result, undefined);
+      assert.equal(chat.inspect('utilitySmallModel')?.globalValue, undefined);
+      assert.equal(chat.inspect('utilityModel')?.globalValue, undefined);
+      assert.equal(api.chatSwitchNotices().at(-1), CHAT_OFF_MESSAGE);
+    });
   });
 });

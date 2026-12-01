@@ -90,7 +90,7 @@ describe('advertised size and context setting (U1, U6)', () => {
     }
   });
 
-  it("names the CLI's own window in the description and the tooltip", () => {
+  it("names the CLI's own window and each reserve in the full size's description (C9)", () => {
     const [opus] = chatModels(
       {
         claudeModels: [{ id: 'opus', displayName: 'Opus 5.5', contextWindow: 1_000_000 }],
@@ -100,15 +100,16 @@ describe('advertised size and context setting (U1, U6)', () => {
     );
     const text = opus!.configurationSchema!.properties.contextTier!.enumDescriptions.at(-1)!;
     expect(text).toBe(
-      "Magipilot can use about 994K tokens, the answer included, of the 1M window that Claude Code reports; the rest is kept for Claude Code's own instructions.",
+      "Magipilot can use about 994K tokens, the answer included, of the 1M window that Claude Code reports. Of the window used, about 2K is kept for Claude Code's own instructions and 4K for Magipilot's conversion of the chat.",
     );
-    expect(opus!.tooltip).toContain(text);
+    // The tooltip is the card's one line now (phase-6-model-card.md C1).
+    expect(opus!.tooltip).toBe('Opus 5.5 through Claude Code');
     const luna = chatModels(
       { claudeModels: [], codexModels: codexModelsFromCatalog(fixture('codex/models.json'))! },
       GATES,
     ).find((m) => m.id === 'codex-cli.gpt-6-luna')!;
-    expect(luna.configurationSchema!.properties.contextTier!.enumDescriptions.at(-1)).toContain(
-      'about 242K tokens, the answer included, of the 272K window that Codex reports;',
+    expect(luna.configurationSchema!.properties.contextTier!.enumDescriptions.at(-1)).toBe(
+      "Magipilot can use about 242K tokens, the answer included, of the 272K window that Codex reports. Of the window used, Codex itself leaves 5 % free, and about 12K is kept for Codex's own instructions and 4K for Magipilot's conversion of the chat.",
     );
     expect(maxInputTokens('codex-cli', 272_000) + 16_000).toBe(242_400);
   });
@@ -125,9 +126,9 @@ describe('advertised size and context setting (U1, U6)', () => {
     expect(opus!.maxContextWindowTokens).toBe(294_000);
     const text = opus!.configurationSchema!.properties.contextTier!.enumDescriptions.at(-1)!;
     expect(text).toBe(
-      "Magipilot can use about 294K tokens, the answer included, of the 1M window that Claude Code reports, limited to 300K by magipilot.chat.contextWindowLimit; the rest is kept for Claude Code's own instructions.",
+      "Magipilot can use about 294K tokens, the answer included, of the 1M window that Claude Code reports, limited to 300K by magipilot.chat.contextWindowLimit. Of the window used, about 2K is kept for Claude Code's own instructions and 4K for Magipilot's conversion of the chat.",
     );
-    expect(opus!.tooltip).toContain(text);
+    expect(opus!.tooltip).toBe('opus through Claude Code');
     // A limit above the window changes nothing, and is not named.
     const [wide] = chatModels(
       {
@@ -150,7 +151,7 @@ describe('advertised size and context setting (U1, U6)', () => {
       GATES,
     ).find((m) => m.id === 'codex-cli.gpt-6-luna')!;
     expect(luna.configurationSchema!.properties.contextTier!.enumDescriptions.at(-1)).toContain(
-      'of the 872K window that Codex reports;',
+      'of the 872K window that Codex reports. Of the window used,',
     );
   });
 

@@ -13,6 +13,8 @@ import {
   resolveCliArgsFromVSCodeExecutablePath,
   runTests,
 } from '@vscode/test-electron';
+import { prepareCliFreeEnvironment } from './lib/noCli.mjs';
+import { windowsCliCommand } from './lib/vscodeCli.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -27,15 +29,24 @@ const resultsPath = join(tempRoot, 'results.json');
 const benchResults = join(root, '.bench', 'smoke-vsix.json');
 
 function cli(vscodeExecutablePath, args) {
-  const [command, ...base] = resolveCliArgsFromVSCodeExecutablePath(vscodeExecutablePath);
+  const dirs = [`--extensions-dir=${extensionsDir}`, `--user-data-dir=${userDataDir}`];
   // VS Code's CLI sets ELECTRON_RUN_AS_NODE itself; an inherited value would confuse the launch.
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  return execFileSync(
-    command,
-    [...base, `--extensions-dir=${extensionsDir}`, `--user-data-dir=${userDataDir}`, ...args],
-    { encoding: 'utf8', env },
-  );
+  if (process.platform === 'win32') {
+    // bin\code.cmd needs a shell; run what it runs instead (scripts/lib/vscodeCli.mjs).
+    const win = windowsCliCommand(vscodeExecutablePath);
+    // code.cmd also clears VSCODE_DEV before it starts the CLI.
+    const winEnv = { ...env, ...win.env };
+    delete winEnv.VSCODE_DEV;
+    return execFileSync(win.command, [...win.args, ...dirs, ...args], {
+      encoding: 'utf8',
+      env: winEnv,
+      windowsHide: true,
+    });
+  }
+  const [command, ...base] = resolveCliArgsFromVSCodeExecutablePath(vscodeExecutablePath);
+  return execFileSync(command, [...base, ...dirs, ...args], { encoding: 'utf8', env });
 }
 
 async function main() {
@@ -75,8 +86,18 @@ async function main() {
       `--user-data-dir=${userDataDir}`,
       `--extensions-dir=${extensionsDir}`,
       '--disable-workspace-trust',
+      // Keep the Path given below (VS Code reads the login shell's on macOS and Linux).
+      '--force-disable-user-env',
     ],
     extensionTestsEnv: {
+      // No real CLI can be reached from this VS Code (phase-5-windows step 7): the installed copy
+      // runs with default settings, so its start-up probes would otherwise find one.
+      ...prepareCliFreeEnvironment({
+        platform: process.platform,
+        env: process.env,
+        root: join(tempRoot, 'cli-free'),
+        execPath: process.execPath,
+      }).env,
       MAGIPILOT_VSIX_ID: id,
       MAGIPILOT_VSIX_VERSION: pkg.version,
       MAGIPILOT_VSIX_EXTENSIONS_DIR: extensionsDir,

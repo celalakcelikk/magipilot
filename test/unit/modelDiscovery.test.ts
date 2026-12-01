@@ -58,13 +58,15 @@ describe('Claude: the initialize answer (M1, M2)', () => {
     expect(models[2]).toMatchObject({ id: 'sonnet', displayName: 'Sonnet 5.5' });
   });
 
-  it('keeps only the id and the display name: the account never leaves the parser', () => {
+  it('keeps only the id, the display name and the description: the account never leaves the parser', () => {
     const models = claudeModelsFromLine(
       initializeLine([
         { value: 'haiku', displayName: 'Haiku 5.5', resolvedModel: 'x', description: 'y' },
       ]),
     )!;
-    for (const model of models) expect(Object.keys(model).sort()).toEqual(['displayName', 'id']);
+    for (const model of models) {
+      expect(Object.keys(model).sort()).toEqual(['description', 'displayName', 'id']);
+    }
     expect(JSON.stringify(models)).not.toContain('example.invalid');
   });
 
@@ -494,6 +496,120 @@ describe('ModelDiscovery: when to ask, and the fallback (M4, M5)', () => {
     await vi.waitFor(() => expect(store.get('claude:claude')).toEqual(HAIKU));
     expect(calls).toBe(3);
     expect(most).toBe(1);
+  });
+
+  it('a retry queued behind an older probe starts nothing after a later invalidate (phase-6-chat-switch D3a, P6-CS-001)', async () => {
+    let release: (models: DiscoveredModel[]) => void = () => undefined;
+    let calls = 0;
+    const now = 1_000;
+    const store = new Map<string, unknown>([['claude:claude', BOTH]]);
+    const discovery = new ModelDiscovery({
+      // The first probe waits for `release`; any later one would answer at once.
+      probe: () => {
+        calls++;
+        return calls === 1
+          ? new Promise<DiscoveredModel[]>((resolve) => {
+              release = resolve;
+            })
+          : Promise.resolve(BOTH);
+      },
+      store: { get: (key) => store.get(key), set: (key, models) => store.set(key, models) },
+      onChange: vi.fn(),
+      log: vi.fn(),
+      now: () => now,
+    });
+    // A stored list answers at once while the first probe runs.
+    expect(await discovery.models('claude', 'claude')).toEqual(BOTH);
+    expect(calls).toBe(1);
+    // A settings change: the next read queues a retry behind the running probe.
+    discovery.invalidate();
+    expect(await discovery.models('claude', 'claude')).toEqual(BOTH);
+    // The chat models are turned off: refresh() invalidates again before the probe ends.
+    discovery.invalidate();
+    release(BOTH);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls).toBe(1);
+  });
+
+  it('starts no probe and logs nothing while the chat models are off; probes again once on (D3a)', async () => {
+    let enabled = false;
+    const probe = vi.fn(() => Promise.resolve(BOTH));
+    const log = vi.fn();
+    const store = new Map<string, unknown>([['claude:claude', HAIKU]]);
+    const discovery = new ModelDiscovery({
+      probe,
+      store: { get: (key) => store.get(key), set: (key, models) => store.set(key, models) },
+      onChange: vi.fn(),
+      log,
+      enabled: () => enabled,
+    });
+    // Off: the last good list, no probe, no event; without a list, none.
+    expect(await discovery.models('claude', 'claude')).toEqual(HAIKU);
+    expect(await discovery.models('codex', 'codex')).toBeUndefined();
+    expect(probe).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    // On again: the next read probes at once (no entry was left behind).
+    enabled = true;
+    await discovery.models('claude', 'claude');
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+  });
+
+  it('a read waiting on an older probe starts none after it while off (D3a)', async () => {
+    let enabled = true;
+    let release: (models: DiscoveredModel[]) => void = () => undefined;
+    let calls = 0;
+    const discovery = new ModelDiscovery({
+      probe: () => {
+        calls++;
+        return calls === 1
+          ? new Promise<DiscoveredModel[]>((resolve) => {
+              release = resolve;
+            })
+          : Promise.resolve(BOTH);
+      },
+      onChange: vi.fn(),
+      log: vi.fn(),
+      enabled: () => enabled,
+    });
+    // No stored list: the first read waits for its probe.
+    const first = discovery.models('claude', 'claude');
+    discovery.invalidate();
+    // A second read, under new settings, waits behind the running probe (`await older`).
+    const second = discovery.models('claude', 'claude');
+    enabled = false;
+    release(BOTH);
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
+  });
+
+  it('a read waiting on an older probe starts none after a later invalidate, even when on (P6-CS-I001)', async () => {
+    let release: (models: DiscoveredModel[]) => void = () => undefined;
+    let calls = 0;
+    const discovery = new ModelDiscovery({
+      probe: () => {
+        calls++;
+        return calls === 1
+          ? new Promise<DiscoveredModel[]>((resolve) => {
+              release = resolve;
+            })
+          : Promise.resolve(BOTH);
+      },
+      onChange: vi.fn(),
+      log: vi.fn(),
+      enabled: () => true,
+    });
+    // No stored list: the first read waits for its probe; a settings change, then a second read
+    // waits behind it; another change (say, models off and on again) before the probe ends.
+    const first = discovery.models('claude', 'claude');
+    discovery.invalidate();
+    const second = discovery.models('claude', 'claude');
+    discovery.invalidate();
+    release(BOTH);
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    // A fresh read under the current settings probes.
+    await discovery.models('claude', 'claude');
+    expect(calls).toBe(2);
   });
 
   it('logs meta only: the CLI, a count or a failure kind, and a duration', async () => {

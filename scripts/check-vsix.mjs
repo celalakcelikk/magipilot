@@ -1,12 +1,12 @@
 // npm run package:check (docs/plans/phase-3-package.md AC2, K4): the packaged .vsix holds exactly
 // the allowed files, is at most 1 MiB, and its bundle is the production one (no source map).
-// Reads the archive with the system `unzip`.
+// Reads the archive with scripts/lib/zip.mjs (node:zlib), so no `unzip` program is needed.
 import { Buffer } from 'node:buffer';
-import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, inflateSync } from 'node:zlib';
+import { zipEntries, zipRead } from './lib/zip.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -25,20 +25,17 @@ const ALLOWED = [
 const ICON = 'extension/media/icon.png';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-const unzip = (...args) =>
-  execFileSync('unzip', [...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-
-// Some Linux images ship without `unzip` (phase-5-linux D4): say so instead of a stack trace.
+let archive;
+let files;
 try {
-  execFileSync('unzip', ['-v'], { stdio: 'ignore' });
+  archive = readFileSync(vsix);
+  files = zipEntries(archive).map((entry) => entry.name);
 } catch (err) {
-  if (err.code === 'ENOENT') {
-    console.error(
-      'package:check needs the `unzip` program; install it first (Debian/Ubuntu: sudo apt-get install unzip).',
-    );
-    process.exit(1);
-  }
+  console.error(`package:check FAIL — ${vsix}: ${err.message}`);
+  process.exit(1);
 }
+/** The text of one packaged file (UTF-8). */
+const packagedText = (name) => zipRead(archive, name).toString('utf8');
 
 /**
  * Why `png` is not a whole, decodable icon PNG, or undefined when it is (Codex inspections
@@ -93,21 +90,20 @@ function pngProblem(png) {
 }
 
 const problems = [];
-const files = unzip('-Z1', vsix).split('\n').filter(Boolean);
 for (const file of files) if (!ALLOWED.includes(file)) problems.push(`unexpected file: ${file}`);
 for (const file of ALLOWED) if (!files.includes(file)) problems.push(`missing file: ${file}`);
 
 const size = statSync(vsix).size;
 if (size > MAX_BYTES) problems.push(`the package has ${size} bytes, more than ${MAX_BYTES}`);
 
-const bundle = unzip('-p', vsix, 'extension/dist/extension.js');
+const bundle = packagedText('extension/dist/extension.js');
 if (bundle.includes('sourceMappingURL')) problems.push('the bundle refers to a source map');
 // A development bundle names every module in a `// src/...` comment; the minified one has none
 // (line breaks stay inside template literals, so the line count says nothing).
 if (/^\/\/ src\//m.test(bundle)) problems.push('the bundle is not the minified production build');
 const lines = bundle.split('\n').length;
 
-const manifest = JSON.parse(unzip('-p', vsix, 'extension/package.json'));
+const manifest = JSON.parse(packagedText('extension/package.json'));
 if (manifest.name !== pkg.name || manifest.version !== pkg.version) {
   problems.push(`the packaged manifest is ${manifest.name}@${manifest.version}`);
 }
@@ -116,7 +112,7 @@ if (manifest.name !== pkg.name || manifest.version !== pkg.version) {
 // least 128 px; the Marketplace refuses an SVG.
 if (manifest.icon !== 'media/icon.png') problems.push(`the packaged icon is ${manifest.icon}`);
 if (files.includes(ICON)) {
-  const icon = execFileSync('unzip', ['-p', vsix, ICON], { maxBuffer: 16 * 1024 * 1024 });
+  const icon = zipRead(archive, ICON);
   const broken = pngProblem(icon);
   if (broken) {
     problems.push(`the icon is not a valid PNG: ${broken}`);

@@ -20,6 +20,15 @@ function num(value: unknown): number {
   return typeof value === 'number' ? value : 0;
 }
 
+/** Item types of Codex's own tools. `web_search` and `collab_tool_call` are real captures. */
+const NATIVE_TOOL_ITEMS: ReadonlySet<unknown> = new Set([
+  'web_search',
+  'collab_tool_call',
+  'mcp_tool_call',
+  'command_execution',
+  'file_change',
+]);
+
 export class CodexJsonlReader {
   threadId?: string;
   /** Final agent message text (the last `agent_message` item wins). */
@@ -39,6 +48,8 @@ export class CodexJsonlReader {
   /** Nonfatal reports: `error` items (configuration warnings) and retried connection errors. */
   warningCount = 0;
   parseErrors = 0;
+  /** A tool of Codex's own started or ran (phase-6-codex-isolation.md C7). */
+  nativeToolSeen = false;
 
   push(line: string, at: number): void {
     let event: unknown;
@@ -97,6 +108,7 @@ export class CodexJsonlReader {
 
   private onItem(item: unknown, at: number, completed: boolean): void {
     if (!isObject(item)) return;
+    if (NATIVE_TOOL_ITEMS.has(item.type)) this.nativeToolSeen = true;
     if (item.type === 'agent_message' && typeof item.text === 'string') {
       if (item.text !== '') this.firstMessageAt ??= at;
       if (completed) this.text = item.text;

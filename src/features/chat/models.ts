@@ -43,7 +43,13 @@ export interface ChatModelDescriptor {
   name: string;
   family: ChatBackendId;
   detail: string;
+  /** The card's one-line description (phase-6-model-card.md C1). */
   tooltip: string;
+  /**
+   * The card's info lines, one per key (C2): VS Code 1.144 draws `Object.values` of it, each
+   * as a line with an info icon, so it is a map and never a string.
+   */
+  infoText: Record<string, string>;
   maxInputTokens: number;
   maxOutputTokens: number;
   /** The model's context window, shown by VS Code (phase-4-effort.md E3; phase-4-context.md W3). */
@@ -101,6 +107,8 @@ export interface ModelConfigurationSchema {
 export interface ModelEntry {
   id: string;
   displayName?: string;
+  /** The CLI's one-line description, already sanitized (phase-6-model-card.md C1, C5). */
+  description?: string;
   efforts?: readonly { id: string; description?: string }[];
   defaultEffort?: string;
   contextWindow?: number;
@@ -231,7 +239,8 @@ export function chosenTier(tiers: readonly number[], chosen: unknown): number | 
 
 /**
  * What the advertised size is (U6): input and the answer reserve, out of the CLI's own window,
- * and the user's limit when it applies (inspection P4PICK-I002).
+ * and the user's limit when it applies (inspection P4PICK-I002); then each reserve of the window
+ * used, from the constants (phase-6-model-card.md C9).
  */
 function usableText(backend: ChatBackendId, size: number, full: number, limited?: number): string {
   const cli = CLI_NAME[backend];
@@ -239,8 +248,22 @@ function usableText(backend: ChatBackendId, size: number, full: number, limited?
     limited !== undefined && limited < full
       ? `, limited to ${windowLabel(limited)} by magipilot.chat.contextWindowLimit`
       : '';
-  return `Magipilot can use about ${Math.round(size / 1000)}K tokens, the answer included, of the ${windowLabel(full)} window that ${cli} reports${limit}; the rest is kept for ${cli}'s own instructions.`;
+  const free = Math.round((1 - USABLE[backend]) * 100);
+  const kept = `about ${windowLabel(LIMITS[backend].cli)} is kept for ${cli}'s own instructions and ${windowLabel(CONVERSION_RESERVE)} for Magipilot's conversion of the chat`;
+  const reserves = free > 0 ? `${cli} itself leaves ${free} % free, and ${kept}` : kept;
+  return `Magipilot can use about ${Math.round(size / 1000)}K tokens, the answer included, of the ${windowLabel(full)} window that ${cli} reports${limit}. Of the window used, ${reserves}.`;
 }
+
+/**
+ * The card's plan line (C2, D1 b): who pays for a request. Not a price: VS Code's price rows are
+ * captioned "Credits per 1M tokens", which would read as a Copilot charge.
+ */
+const PLAN_TEXT: Record<ChatBackendId, string> = {
+  'claude-cli':
+    'Billed to your Claude Code sign-in (Claude plan or API key), not to Copilot. Higher effort and a larger context cost more.',
+  'codex-cli':
+    'Billed to your Codex sign-in (ChatGPT plan or API key), not to Copilot. Higher effort and a larger context cost more.',
+};
 
 export interface ChatModelSettings {
   claudeModels: readonly (string | ModelEntry)[];
@@ -289,30 +312,32 @@ const MAX_PROMPT: Record<ChatBackendId, number> = {
 };
 
 /**
- * Whether a CLI's models declare tool calling when `magipilot.chat.toolCalling` is on. Measured on
- * 2026-10-29 (docs/bench.md, "Faz 4 — tool calling"): Claude called the offered tool in every run
- * (4 of 4), Codex in none (0 of 4) with Copilot Chat's agent-mode tool list. So Codex does not
- * declare it until its prompt is made to work (Codex inspection P4T-REV-002); its structured path
- * stays in place, covered by tests and `cli:verify --only structured`.
+ * Whether a CLI's models declare tool calling when `magipilot.chat.toolCalling` is on. Claude called
+ * the offered tool in every run of 2026-10-29. Codex called it in none until its tool-mode prompt
+ * ended with `CODEX_TOOL_REMINDER`; then in the bench and in real agent mode
+ * (docs/plans/phase-6-codex-tools.md D4, docs/bench.md).
  */
 const TOOL_CALLING: Record<ChatBackendId, boolean> = {
   'claude-cli': true,
-  'codex-cli': false,
+  'codex-cli': true,
 };
 
 export function supportsToolCalling(backend: ChatBackendId): boolean {
   return TOOL_CALLING[backend];
 }
 
+/**
+ * Whether a CLI's models declare tool calling and its requests carry tools: the setting and the CLI
+ * (`supportsToolCalling`), on every platform (phase-5c §4.1). The provider's two sites use only this.
+ */
+export function toolCallingFor(setting: boolean, backend: ChatBackendId): boolean {
+  return setting && supportsToolCalling(backend);
+}
+
 /** Tokens the CLI adds to every prompt on its own (see LIMITS). */
 export function cliOverhead(backend: ChatBackendId): number {
   return LIMITS[backend].cli;
 }
-
-const LABEL: Record<ChatBackendId, string> = {
-  'claude-cli': 'Claude (CLI)',
-  'codex-cli': 'Codex (CLI)',
-};
 
 /** Model ids are passed to the CLI as one argument; anything unusual is skipped. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
@@ -412,7 +437,10 @@ function descriptors(
       name: named ?? model,
       family: backend,
       detail: windowLabel(size),
-      tooltip: `${LABEL[backend]} with model "${model}"${named ? ` (${named})` : ''}. ${usableText(backend, size, full, window)} Runs the local CLI without tools of its own.`,
+      // The CLI's own line, as Copilot's models have one; the size explanation is under Context
+      // Size (C1, C9).
+      tooltip: entry.description ?? `${named ?? model} through ${CLI_NAME[backend]}`,
+      infoText: { plan: PLAN_TEXT[backend] },
       maxInputTokens: input,
       maxOutputTokens: output,
       maxContextWindowTokens: size,
@@ -431,7 +459,7 @@ function descriptors(
 
 /** The models to show (D6): only where CLIs may run and the CLI is installed. */
 export function chatModels(settings: ChatModelSettings, gates: ChatGates): ChatModelDescriptor[] {
-  if (!gates.trusted || gates.platform === 'win32') return [];
+  if (!gates.trusted) return [];
   const models = [
     ...(gates.claudeAvailable ? descriptors('claude-cli', settings.claudeModels, settings) : []),
     ...(gates.codexAvailable ? descriptors('codex-cli', settings.codexModels, settings) : []),
@@ -509,4 +537,87 @@ export function overridingScope<T>(
   }
   if (values?.workspaceValue !== undefined && values.workspaceValue !== value) return 'Workspace';
   return undefined;
+}
+
+/** What the hidden-models notice of one CLI says (phase-5-windows G4). */
+export interface HiddenModelsNotice {
+  /** The meta the log line records: `untrusted` or `not-installed`, never content. */
+  reason: 'untrusted' | 'not-installed';
+  /** One notice per key: `untrusted` covers both CLIs, `<cli>:not-installed` is per CLI. */
+  key: string;
+  /** The once-per-installation entry, only when discovery alone put the CLI in play. */
+  remembered: string | undefined;
+}
+
+/**
+ * G4: the hidden-models notice of one CLI, or undefined when there is none (the CLI is not in play,
+ * or its models are shown). An untrusted workspace hides both CLIs, so one `untrusted` notice
+ * covers them; a trusted workspace without the CLI gets one `not-installed` notice per CLI. Without
+ * a configured model, the notice is remembered per installation (inspection P4M-I004).
+ */
+export function hiddenModelsNotice(
+  cli: 'claude' | 'codex',
+  inPlay: boolean,
+  configured: boolean,
+  shown: boolean,
+  trusted: boolean,
+): HiddenModelsNotice | undefined {
+  if (!inPlay || shown) return undefined;
+  const reason = trusted ? 'not-installed' : 'untrusted';
+  const key = reason === 'not-installed' ? `${cli}:not-installed` : reason;
+  return { reason, key, remembered: configured ? undefined : `discovery:${key}` };
+}
+
+/** The meta of the hidden-models log line, in this key order (phase-5-windows G4, rule 7). */
+export type HiddenModelsLogMeta = {
+  cli: 'claude' | 'codex';
+  reason: HiddenModelsNotice['reason'];
+};
+
+/**
+ * The session's hidden-models notices (G4): each key is logged once and shown once per session,
+ * so one `untrusted` notice covers both CLIs and `not-installed` comes once per CLI. Without a
+ * configured model the warning is also shown only once per installation, through `memory`
+ * (inspection P4M-I004); the log line is still written. vscode-free, so the whole rule runs
+ * under vitest (step 7 reviews of 6c2a208 and bf0270f). The side effects run in the provider's
+ * old order: the log line, then the memory, then the session's shown set.
+ */
+export class HiddenModelsNotices {
+  private readonly logged = new Set<string>();
+  private readonly shownKeys = new Set<string>();
+
+  /** The warning to show now for `cli` (once per key in a session), or undefined. */
+  take(
+    cli: 'claude' | 'codex',
+    state: { inPlay: boolean; configured: boolean; shown: boolean; trusted: boolean },
+    deps: {
+      log(meta: HiddenModelsLogMeta): void;
+      memory?: { has(key: string): boolean; add(key: string): void };
+    },
+  ): HiddenModelsNotice['reason'] | undefined {
+    const notice = hiddenModelsNotice(
+      cli,
+      state.inPlay,
+      state.configured,
+      state.shown,
+      state.trusted,
+    );
+    if (!notice) return undefined;
+    if (!this.logged.has(notice.key)) {
+      this.logged.add(notice.key);
+      deps.log({ cli, reason: notice.reason });
+    }
+    if (notice.remembered !== undefined) {
+      if (deps.memory?.has(notice.remembered)) return undefined;
+      deps.memory?.add(notice.remembered);
+    }
+    if (this.shownKeys.has(notice.key)) return undefined;
+    this.shownKeys.add(notice.key);
+    return notice.reason;
+  }
+
+  /** The keys whose warning was shown in this session (meta; tests read them). */
+  keys(): string[] {
+    return [...this.shownKeys];
+  }
 }

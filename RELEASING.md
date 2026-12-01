@@ -11,7 +11,15 @@ The maintainer's steps for a new version.
    ```
    npm run lint && npm run typecheck && npm test && npm run test:integration
    npm run package && npm run package:check && npm run smoke:vsix
+   npm run compat:copilot
    ```
+
+   `npm run compat:copilot` must print `compat:copilot PASS`. It uses no CLI quota but needs your GitHub session for Copilot Chat ([CONTRIBUTING.md](CONTRIBUTING.md#copilot-chat-on-new-vs-code-versions)). On `INCONCLUSIVE`, which is never a pass:
+   - read the printed reason: it names the start-up message Copilot Chat logged;
+   - restart VS Code;
+   - run it again, and sign in to GitHub inside the test window if it asks.
+
+   A `PASS` that records a new `lastChecked` changes `test/fixtures/copilot-shape/accepted.json`: commit it with the release.
 
 4. Commit the release as `chore(release): <x.y.z>`.
 

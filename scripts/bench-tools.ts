@@ -3,18 +3,38 @@
 // answers from its result) and an Ask-mode baseline (the same question with the file attached).
 // The prompts are built by the production code; the tool catalogue and Copilot's system text are
 // synthetic but sized to Copilot Chat's measured agent-mode request (.bench/smoke-agent.json,
-// echo model). 3 calls per backend and sample: 18 with the defaults. Writes the raw result as JSON
-// and prints the markdown table for docs/bench.md.
+// echo model, or a recorded result with a top-level `size`). A fourth step offers the tools for a
+// question that needs none, so a model that over-calls shows up (phase-6-codex-tools.md D3). 4 calls
+// per backend and sample, 3 with --no-ask. Writes the raw result as JSON and prints the markdown
+// table for docs/bench.md.
+//
+// Codex runs at the model's catalog default, as Copilot's picker does (phase-6-codex-isolation.md
+// C13), unless --codex-effort says otherwise; the JSON records the level.
 //
 //   npm run bench:tools -- [--samples N] [--only claude|codex] [--size .bench/smoke-agent.json]
+//                          [--no-ask] [--codex-model <id>] [--codex-effort <level>]
 //                          [--out .bench/tools-<date>.json]
+import './lib/refuseWindowsBench.mjs'; // first: refuses Windows before anything else runs (I8)
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { ANSWER_SCHEMA, parseEnvelope } from '../src/core/backends/structured';
+import {
+  claudeStructuredArgs,
+  claudeStructuredPrompt,
+  claudeStructuredSystem,
+  claudeStructuredUsage,
+} from '../src/core/backends/claudeCli';
+import { codexStructuredPrompt } from '../src/core/backends/codexCli';
+import {
+  ANSWER_SCHEMA,
+  parseEnvelope,
+  validateToolCalls,
+  type TokenUse,
+} from '../src/core/backends/structured';
 import { totalInputTokens } from '../src/core/process/claudeStream';
-import { buildClaudeArgs } from '../src/core/process/cliArgs';
-import { runClaudeOnce, runCodexOnce } from '../src/core/process/oneShot';
+import { buildClaudeArgs, type Effort } from '../src/core/process/cliArgs';
+import { runClaudeOnce, runClaudeWithSystemFile, runCodexOnce } from '../src/core/process/oneShot';
 import { ProcessRegistry } from '../src/core/process/runner';
+import { probeCodexModels } from '../src/features/chat/modelProbes';
 import {
   newToolNonce,
   toCliPrompt,
@@ -28,8 +48,9 @@ import {
 const FILE = 'export function add(a: number, b: number): number {\n  return a + b;\n}\n';
 const QUERY =
   'Use your file-reading tool to read src/math.ts in this workspace. Then reply in one sentence that names the function the file exports.';
+const NO_TOOL_QUERY = 'What does the acronym HTTP stand for? Answer in one short sentence.';
 const CLAUDE_MODEL = 'haiku';
-const CODEX_MODEL = 'gpt-6-luna';
+const DEFAULT_CODEX_MODEL = 'gpt-6-luna';
 const TIMEOUT_MS = 180_000;
 
 interface Size {
@@ -41,13 +62,25 @@ interface Size {
 interface Step {
   ok: boolean;
   wallMs: number;
+  /** Claude only: the call's API calls; two mean a native attempt (phase-6-step-cost.md C11). */
+  apiCalls?: number;
   inputTokens?: number;
+  /** Read from the prompt cache, in the whole call (phase-6-step-cost.md D7). */
+  cachedTokens?: number;
+  /** The call's first API call alone: the only measure of reuse between steps. */
+  firstCall?: TokenUse;
   outputTokens?: number;
   promptChars: number;
   /** Tool names the model asked for (tool steps). */
   calls?: string[];
+  /** A call read src/math.ts: read_file with an object input that names it (step 1). */
+  readsFile?: boolean;
+  /** The envelope's message (the prompts are synthetic, and this stays in the bench JSON). */
+  message?: string;
   /** The answer names the exported function (final and Ask steps). */
   namesAdd?: boolean;
+  /** The answer spells out the acronym (the no-tool step). */
+  answersHttp?: boolean;
   failure?: string;
 }
 
@@ -56,9 +89,13 @@ function arg(name: string): string | undefined {
   return at >= 0 ? process.argv[at + 1] : undefined;
 }
 
+/** `smoke:agent`'s `inside.echo`, or the top-level `size` of an earlier bench result. */
 function measuredSize(path: string): Size {
-  const summary = JSON.parse(readFileSync(path, 'utf8')) as { inside?: { echo?: Size } };
-  const echo = summary.inside?.echo;
+  const summary = JSON.parse(readFileSync(path, 'utf8')) as {
+    inside?: { echo?: Size };
+    size?: Size;
+  };
+  const echo = summary.inside?.echo ?? summary.size;
   if (!echo || !(echo.tools > 0)) {
     throw new Error(`${path} has no agent-mode request size: run npm run smoke:agent first`);
   }
@@ -105,27 +142,38 @@ interface Backend {
   plain(cli: CliPrompt): Promise<{ step: Step; text?: string }>;
 }
 
-function backends(registry: ProcessRegistry): Backend[] {
+/** The level Copilot's picker starts on for this model: the catalog's default. */
+async function catalogDefaultEffort(registry: ProcessRegistry, model: string): Promise<Effort> {
+  const models = await probeCodexModels(registry, 'codex');
+  const level = Array.isArray(models)
+    ? models.find((m) => m.id === model)?.defaultEffort
+    : undefined;
+  if (level === undefined) throw new Error(`no catalog default for ${model}: pass --codex-effort`);
+  return level as Effort;
+}
+
+function backends(registry: ProcessRegistry, codexModel: string, codexEffort: Effort): Backend[] {
   const claude: Backend = {
     name: 'claude',
     async structured(cli) {
-      const run = await runClaudeOnce(registry, {
-        args: buildClaudeArgs({
-          model: CLAUDE_MODEL,
-          systemPrompt: cli.system,
-          partialMessages: false,
-          jsonSchema: JSON.stringify(ANSWER_SCHEMA),
-        }),
-        prompt: cli.prompt,
+      const parts = cli.parts!;
+      const run = await runClaudeWithSystemFile(registry, {
+        system: claudeStructuredSystem(cli.system, parts),
+        args: (systemPrompt) => claudeStructuredArgs(CLAUDE_MODEL, undefined, systemPrompt),
+        prompt: claudeStructuredPrompt(parts),
         timeoutMs: TIMEOUT_MS,
       });
       const turn = run.reader.turns.at(-1);
+      const usage = turn ? claudeStructuredUsage(turn) : undefined;
       return {
         raw: turn?.structuredOutput,
         step: {
           ok: run.process.exitCode === 0 && turn !== undefined && !turn.isError,
           wallMs: run.endedAt - run.promptSentAt,
-          inputTokens: turn?.usage ? totalInputTokens(turn.usage) : undefined,
+          apiCalls: turn?.apiCalls,
+          inputTokens: usage?.inputTokens,
+          cachedTokens: usage?.cachedTokens,
+          firstCall: usage?.firstCall,
           outputTokens: turn?.usage?.outputTokens,
           promptChars: cli.system.length + cli.prompt.length,
         },
@@ -151,15 +199,15 @@ function backends(registry: ProcessRegistry): Backend[] {
     },
   };
   const codexRun = async (
-    cli: CliPrompt,
+    prompt: string,
     outputSchema?: object,
   ): Promise<{ step: Step; text?: string }> => {
     const run = await runCodexOnce(registry, {
-      model: CODEX_MODEL,
-      effort: 'low',
+      model: codexModel,
+      effort: codexEffort,
       profile: 'lean',
       ignoreUserConfig: true,
-      prompt: `${cli.system}\n\n${cli.prompt}`,
+      prompt,
       timeoutMs: TIMEOUT_MS,
       outputSchema,
     });
@@ -168,34 +216,56 @@ function backends(registry: ProcessRegistry): Backend[] {
       text: run.lastMessage ?? run.reader.text,
       step: {
         ok: run.process.exitCode === 0 && !run.reader.failed,
-        wallMs: run.endedAt - run.startedAt,
+        wallMs: run.endedAt - run.startedAt + run.prepareMs,
         inputTokens: usage?.inputTokens,
+        cachedTokens: usage?.cachedInputTokens,
         outputTokens: usage ? usage.outputTokens + usage.reasoningOutputTokens : undefined,
-        promptChars: cli.system.length + cli.prompt.length + 2,
+        promptChars: prompt.length,
       },
     };
   };
   const codex: Backend = {
     name: 'codex',
     async structured(cli) {
-      const { step, text } = await codexRun(cli, ANSWER_SCHEMA);
+      const { step, text } = await codexRun(
+        codexStructuredPrompt(cli.system, cli.parts!),
+        ANSWER_SCHEMA,
+      );
       return { step, raw: text };
     },
-    plain: (cli) => codexRun(cli),
+    plain: (cli) => codexRun(`${cli.system}\n\n${cli.prompt}`),
   };
   return [claude, codex];
 }
 
-function withEnvelope(step: Step, raw: unknown): { step: Step; message?: string } {
+/** The answer as the provider would judge it: an unknown tool or bad arguments fail the step. */
+function withEnvelope(
+  step: Step,
+  raw: unknown,
+  offered: ReadonlySet<string>,
+): { step: Step; message?: string } {
   try {
     const answer = parseEnvelope(raw);
+    const calls = validateToolCalls(answer, offered, false);
     return {
-      step: { ...step, calls: answer.toolCalls.map((c) => c.name) },
+      step: {
+        ...step,
+        calls: calls.map((c) => c.name),
+        readsFile: calls.some(
+          (c) =>
+            c.name === 'read_file' && Object.values(c.input).some((v) => isMathPath(v as unknown)),
+        ),
+        message: answer.message,
+      },
       message: answer.message,
     };
   } catch (err) {
     return { step: { ...step, ok: false, failure: (err as Error).message } };
   }
+}
+
+function isMathPath(value: unknown): boolean {
+  return typeof value === 'string' && value.endsWith('src/math.ts');
 }
 
 function median(values: readonly number[]): number | undefined {
@@ -207,10 +277,13 @@ function median(values: readonly number[]): number | undefined {
 async function main(): Promise<void> {
   const samples = Number(arg('samples') ?? 3);
   const only = arg('only');
+  const skipAsk = process.argv.includes('--no-ask');
+  const codexModel = arg('codex-model') ?? DEFAULT_CODEX_MODEL;
   const sizePath = arg('size') ?? '.bench/smoke-agent.json';
   const out = arg('out') ?? `.bench/tools-${new Date().toISOString().slice(0, 10)}.json`;
   const size = measuredSize(sizePath);
   const tools = catalogue(size);
+  const offered = new Set(tools.map((t) => t.name));
   const system = filler(
     size.systemChars,
     'You are an expert coding assistant working in the editor. Follow the instructions, keep answers short, and use the tools when they help. ',
@@ -218,8 +291,14 @@ async function main(): Promise<void> {
   const registry = new ProcessRegistry();
   registry.installExitHandlers();
   const rows: Record<string, unknown>[] = [];
+  let codexEffort: Effort | undefined;
   try {
-    for (const backend of backends(registry)) {
+    if (only !== 'claude') {
+      codexEffort =
+        (arg('codex-effort') as Effort | undefined) ??
+        (await catalogDefaultEffort(registry, codexModel));
+    }
+    for (const backend of backends(registry, codexModel, codexEffort ?? 'low')) {
       if (only && only !== backend.name) continue;
       for (let sample = 0; sample < samples; sample++) {
         // Step 1: the model sees the catalogue and asks for read_file.
@@ -236,7 +315,7 @@ async function main(): Promise<void> {
           toolOptions,
         );
         const one = await backend.structured(cli1);
-        const step1 = one.step.ok ? withEnvelope(one.step, one.raw).step : one.step;
+        const step1 = one.step.ok ? withEnvelope(one.step, one.raw, offered).step : one.step;
         // Step 2: the editor ran read_file; the model answers from the result.
         const second: RequestMessage[] = [
           ...first,
@@ -260,22 +339,45 @@ async function main(): Promise<void> {
           toolOptions,
         );
         const two = await backend.structured(cli2);
-        const final = two.step.ok ? withEnvelope(two.step, two.raw) : { step: two.step };
+        const final = two.step.ok ? withEnvelope(two.step, two.raw, offered) : { step: two.step };
         const step2: Step = {
           ...final.step,
           namesAdd: final.message !== undefined ? /\badd\b/.test(final.message) : undefined,
         };
-        // Ask baseline: the same question with the file attached, no tools.
-        const askTurns: ChatTurn[] = [
-          { role: 'system', text: system },
-          { role: 'user', text: `${QUERY}\n\n// filepath: src/math.ts\n${FILE}` },
+        // The tools are offered and the question needs none: the model should just answer.
+        const plainQuestion: RequestMessage[] = [
+          { role: 'system', parts: [{ kind: 'text', text: system }] },
+          { role: 'user', parts: [{ kind: 'text', text: NO_TOOL_QUERY }] },
         ];
-        const ask = await backend.plain(toCliPrompt(askTurns, () => false));
-        const askStep: Step = {
-          ...ask.step,
-          namesAdd: ask.text !== undefined ? /\badd\b/.test(ask.text) : undefined,
+        const cli3 = toCliPrompt(
+          toolTurns(plainQuestion, nonce, () => false),
+          () => false,
+          undefined,
+          toolOptions,
+        );
+        const three = await backend.structured(cli3);
+        const answered = three.step.ok
+          ? withEnvelope(three.step, three.raw, offered)
+          : { step: three.step };
+        const noTool: Step = {
+          ...answered.step,
+          answersHttp:
+            answered.message !== undefined ? /hypertext/i.test(answered.message) : undefined,
         };
-        const row = { backend: backend.name, sample, step1, step2, ask: askStep };
+        // Ask baseline: the same question with the file attached, no tools.
+        let askStep: Step | undefined;
+        if (!skipAsk) {
+          const askTurns: ChatTurn[] = [
+            { role: 'system', text: system },
+            { role: 'user', text: `${QUERY}\n\n// filepath: src/math.ts\n${FILE}` },
+          ];
+          const ask = await backend.plain(toCliPrompt(askTurns, () => false));
+          askStep = {
+            ...ask.step,
+            namesAdd: ask.text !== undefined ? /\badd\b/.test(ask.text) : undefined,
+          };
+        }
+        const row = { backend: backend.name, sample, step1, step2, noTool, ask: askStep };
         rows.push(row);
         console.error(`[bench:tools] ${JSON.stringify(row)}`);
       }
@@ -289,18 +391,33 @@ async function main(): Promise<void> {
     const mine = rows.filter((r) => r.backend === name) as {
       step1: Step;
       step2: Step;
-      ask: Step;
+      noTool: Step;
+      ask?: Step;
     }[];
     if (mine.length === 0) continue;
     const pick = (
-      key: 'step1' | 'step2' | 'ask',
-      field: 'wallMs' | 'inputTokens' | 'outputTokens',
-    ) => median(mine.map((r) => r[key][field]).filter((v): v is number => typeof v === 'number'));
+      key: 'step1' | 'step2' | 'noTool' | 'ask',
+      field: 'wallMs' | 'inputTokens' | 'outputTokens' | 'cachedTokens',
+    ) => median(mine.map((r) => r[key]?.[field]).filter((v): v is number => typeof v === 'number'));
+    const noCall = (step: Step): boolean => step.ok && step.calls?.length === 0;
+    // Gate G1 (phase-6-step-cost.md D5): the smallest share, so one miss shows. Undefined, and so
+    // a failed gate, when a sample has no first-call numbers (Codex has none).
+    const shares = mine.map((r) =>
+      r.step2.firstCall && r.step2.firstCall.inputTokens > 0
+        ? r.step2.firstCall.cachedTokens / r.step2.firstCall.inputTokens
+        : undefined,
+    );
     summary[name] = {
       samples: mine.length,
-      step1Ok: mine.filter((r) => r.step1.ok && r.step1.calls?.includes('read_file')).length,
-      step2Ok: mine.filter((r) => r.step2.ok && r.step2.namesAdd).length,
-      askOk: mine.filter((r) => r.ask.ok && r.ask.namesAdd).length,
+      step2FirstCallCachedShare: shares.every((share) => share !== undefined)
+        ? Math.min(...shares)
+        : undefined,
+      step1Ok: mine.filter(
+        (r) => r.step1.ok && r.step1.readsFile && (name !== 'claude' || r.step1.apiCalls === 1),
+      ).length,
+      step2Ok: mine.filter((r) => noCall(r.step2) && r.step2.namesAdd).length,
+      noToolOk: mine.filter((r) => noCall(r.noTool) && r.noTool.answersHttp).length,
+      askOk: mine.filter((r) => r.ask?.ok && r.ask.namesAdd).length,
       p50: {
         step1: {
           wallMs: pick('step1', 'wallMs'),
@@ -312,6 +429,11 @@ async function main(): Promise<void> {
           inputTokens: pick('step2', 'inputTokens'),
           outputTokens: pick('step2', 'outputTokens'),
         },
+        noTool: {
+          wallMs: pick('noTool', 'wallMs'),
+          inputTokens: pick('noTool', 'inputTokens'),
+          outputTokens: pick('noTool', 'outputTokens'),
+        },
         ask: {
           wallMs: pick('ask', 'wallMs'),
           inputTokens: pick('ask', 'inputTokens'),
@@ -321,13 +443,15 @@ async function main(): Promise<void> {
       promptChars: {
         step1: mine[0]!.step1.promptChars,
         step2: mine[0]!.step2.promptChars,
-        ask: mine[0]!.ask.promptChars,
+        noTool: mine[0]!.noTool.promptChars,
+        ask: mine[0]!.ask?.promptChars,
       },
     };
   }
   const result = {
     generatedAt: new Date().toISOString(),
-    models: { claude: CLAUDE_MODEL, codex: CODEX_MODEL },
+    models: { claude: CLAUDE_MODEL, codex: codexModel },
+    codexEffort,
     size,
     catalogueChars: tools.reduce(
       (sum, t) => sum + t.name.length + t.description.length + JSON.stringify(t.inputSchema).length,
@@ -346,18 +470,29 @@ async function main(): Promise<void> {
   for (const [name, value] of Object.entries(summary)) {
     const s = value as {
       samples: number;
+      step2FirstCallCachedShare?: number;
       step1Ok: number;
       step2Ok: number;
+      noToolOk: number;
       askOk: number;
       p50: Record<string, { wallMs?: number; inputTokens?: number; outputTokens?: number }>;
       promptChars: Record<string, number>;
     };
-    const ok: Record<string, number> = { step1: s.step1Ok, step2: s.step2Ok, ask: s.askOk };
-    for (const step of ['step1', 'step2', 'ask']) {
+    const ok: Record<string, number> = {
+      step1: s.step1Ok,
+      step2: s.step2Ok,
+      noTool: s.noToolOk,
+      ask: s.askOk,
+    };
+    for (const step of ['step1', 'step2', 'noTool', ...(skipAsk ? [] : ['ask'])]) {
       const p = s.p50[step]!;
       console.log(
         `| ${name} | ${step} | ${p.wallMs !== undefined ? (p.wallMs / 1000).toFixed(1) : '–'} s | ${p.inputTokens ?? '–'} | ${p.outputTokens ?? '–'} | ${s.promptChars[step]} | ${ok[step]}/${s.samples} |`,
       );
+    }
+    if (s.step2FirstCallCachedShare !== undefined) {
+      const percent = (s.step2FirstCallCachedShare * 100).toFixed(1);
+      console.log(`${name}: step 2's first API call read at least ${percent} % from the cache`);
     }
   }
 }

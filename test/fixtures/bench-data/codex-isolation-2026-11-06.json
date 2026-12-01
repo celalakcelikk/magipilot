@@ -1,0 +1,606 @@
+{
+ "note": "bench:tools, Codex only. before: the arguments of 0.2.0. after: Codex without its own tools.",
+ "runs": {
+  "before": {
+   "generatedAt": "2026-11-06T10:55:08.000Z",
+   "models": {
+    "claude": "haiku",
+    "codex": "gpt-6-luna"
+   },
+   "codexEffort": "medium",
+   "size": {
+    "tools": 47,
+    "catalogueChars": 57711,
+    "systemChars": 5153
+   },
+   "catalogueChars": 57680,
+   "summary": {
+    "codex": {
+     "samples": 3,
+     "step1Ok": 3,
+     "step2Ok": 3,
+     "noToolOk": 3,
+     "askOk": 3,
+     "p50": {
+      "step1": {
+       "wallMs": 7587,
+       "inputTokens": 45818,
+       "outputTokens": 197
+      },
+      "step2": {
+       "wallMs": 4533,
+       "inputTokens": 23026,
+       "outputTokens": 26
+      },
+      "noTool": {
+       "wallMs": 4603,
+       "inputTokens": 22844,
+       "outputTokens": 25
+      },
+      "ask": {
+       "wallMs": 4246,
+       "inputTokens": 12147,
+       "outputTokens": 13
+      }
+     },
+     "promptChars": {
+      "step1": 65051,
+      "step2": 65506,
+      "noTool": 64984,
+      "ask": 5584
+     }
+    }
+   },
+   "rows": [
+    {
+     "backend": "codex",
+     "sample": 0,
+     "step1": {
+      "ok": true,
+      "wallMs": 7453,
+      "inputTokens": 45755,
+      "outputTokens": 138,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 3801,
+      "inputTokens": 23000,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4603,
+      "inputTokens": 22834,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     },
+     "ask": {
+      "ok": true,
+      "wallMs": 4658,
+      "inputTokens": 12149,
+      "outputTokens": 13,
+      "promptChars": 5584,
+      "namesAdd": true
+     }
+    },
+    {
+     "backend": "codex",
+     "sample": 1,
+     "step1": {
+      "ok": true,
+      "wallMs": 7587,
+      "inputTokens": 45818,
+      "outputTokens": 218,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 4586,
+      "inputTokens": 23026,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 5465,
+      "inputTokens": 22844,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     },
+     "ask": {
+      "ok": true,
+      "wallMs": 4246,
+      "inputTokens": 12147,
+      "outputTokens": 10,
+      "promptChars": 5584,
+      "namesAdd": true
+     }
+    },
+    {
+     "backend": "codex",
+     "sample": 2,
+     "step1": {
+      "ok": true,
+      "wallMs": 7926,
+      "inputTokens": 45833,
+      "outputTokens": 197,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 4533,
+      "inputTokens": 23044,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4162,
+      "inputTokens": 22856,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     },
+     "ask": {
+      "ok": true,
+      "wallMs": 3594,
+      "inputTokens": 12147,
+      "outputTokens": 13,
+      "promptChars": 5584,
+      "namesAdd": true
+     }
+    }
+   ]
+  },
+  "after": {
+   "generatedAt": "2026-11-06T11:08:39.937Z",
+   "models": {
+    "claude": "haiku",
+    "codex": "gpt-6-luna"
+   },
+   "codexEffort": "medium",
+   "size": {
+    "tools": 47,
+    "catalogueChars": 57711,
+    "systemChars": 5153
+   },
+   "catalogueChars": 57680,
+   "summary": {
+    "codex": {
+     "samples": 4,
+     "step1Ok": 4,
+     "step2Ok": 4,
+     "noToolOk": 4,
+     "askOk": 4,
+     "p50": {
+      "step1": {
+       "wallMs": 5297,
+       "inputTokens": 18954,
+       "outputTokens": 61
+      },
+      "step2": {
+       "wallMs": 4433,
+       "inputTokens": 19117,
+       "outputTokens": 26
+      },
+      "noTool": {
+       "wallMs": 4275,
+       "inputTokens": 18941,
+       "outputTokens": 25
+      },
+      "ask": {
+       "wallMs": 4865,
+       "inputTokens": 8242,
+       "outputTokens": 13
+      }
+     },
+     "promptChars": {
+      "step1": 65051,
+      "step2": 65506,
+      "noTool": 64984,
+      "ask": 5584
+     }
+    }
+   },
+   "rows": [
+    {
+     "backend": "codex",
+     "sample": 0,
+     "step1": {
+      "ok": true,
+      "wallMs": 8237,
+      "inputTokens": 18962,
+      "outputTokens": 35,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 4433,
+      "inputTokens": 19141,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4166,
+      "inputTokens": 18951,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     },
+     "ask": {
+      "ok": true,
+      "wallMs": 5883,
+      "inputTokens": 8242,
+      "outputTokens": 13,
+      "promptChars": 5584,
+      "namesAdd": true
+     }
+    },
+    {
+     "backend": "codex",
+     "sample": 1,
+     "step1": {
+      "ok": true,
+      "wallMs": 5832,
+      "inputTokens": 18954,
+      "outputTokens": 65,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 4347,
+      "inputTokens": 19117,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4473,
+      "inputTokens": 18941,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     },
+     "ask": {
+      "ok": true,
+      "wallMs": 4865,
+      "inputTokens": 8244,
+      "outputTokens": 13,
+      "promptChars": 5584,
+      "namesAdd": true
+     }
+    },
+    {
+     "backend": "codex",
+     "sample": 2,
+     "step1": {
+      "ok": true,
+      "wallMs": 5297,
+      "inputTokens": 18950,
+      "outputTokens": 73,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 5179,
+      "inputTokens": 19115,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4880,
+      "inputTokens": 18937,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     },
+     "ask": {
+      "ok": true,
+      "wallMs": 4785,
+      "inputTokens": 8242,
+      "outputTokens": 13,
+      "promptChars": 5584,
+      "namesAdd": true
+     }
+    },
+    {
+     "backend": "codex",
+     "sample": 3,
+     "step1": {
+      "ok": true,
+      "wallMs": 4799,
+      "inputTokens": 18960,
+      "outputTokens": 61,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 5098,
+      "inputTokens": 19139,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4275,
+      "inputTokens": 18949,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     },
+     "ask": {
+      "ok": true,
+      "wallMs": 5497,
+      "inputTokens": 8244,
+      "outputTokens": 13,
+      "promptChars": 5584,
+      "namesAdd": true
+     }
+    }
+   ]
+  },
+  "sol": {
+   "generatedAt": "2026-11-06T11:09:48.647Z",
+   "models": {
+    "claude": "haiku",
+    "codex": "gpt-6.1-sol"
+   },
+   "codexEffort": "low",
+   "size": {
+    "tools": 47,
+    "catalogueChars": 57711,
+    "systemChars": 5153
+   },
+   "catalogueChars": 57680,
+   "summary": {
+    "codex": {
+     "samples": 1,
+     "step1Ok": 1,
+     "step2Ok": 1,
+     "noToolOk": 1,
+     "askOk": 0,
+     "p50": {
+      "step1": {
+       "wallMs": 6384,
+       "inputTokens": 20328,
+       "outputTokens": 104
+      },
+      "step2": {
+       "wallMs": 5419,
+       "inputTokens": 20491,
+       "outputTokens": 26
+      },
+      "noTool": {
+       "wallMs": 4660,
+       "inputTokens": 20319,
+       "outputTokens": 25
+      },
+      "ask": {}
+     },
+     "promptChars": {
+      "step1": 65051,
+      "step2": 65506,
+      "noTool": 64984
+     }
+    }
+   },
+   "rows": [
+    {
+     "backend": "codex",
+     "sample": 0,
+     "step1": {
+      "ok": true,
+      "wallMs": 6384,
+      "inputTokens": 20328,
+      "outputTokens": 104,
+      "promptChars": 65051,
+      "calls": [
+       "read_file",
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 5419,
+      "inputTokens": 20491,
+      "outputTokens": 26,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the function `add`.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4660,
+      "inputTokens": 20319,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     }
+    }
+   ]
+  },
+  "56luna": {
+   "generatedAt": "2026-11-06T11:10:04.397Z",
+   "models": {
+    "claude": "haiku",
+    "codex": "gpt-5.6-luna"
+   },
+   "codexEffort": "medium",
+   "size": {
+    "tools": 47,
+    "catalogueChars": 57711,
+    "systemChars": 5153
+   },
+   "catalogueChars": 57680,
+   "summary": {
+    "codex": {
+     "samples": 1,
+     "step1Ok": 1,
+     "step2Ok": 1,
+     "noToolOk": 1,
+     "askOk": 0,
+     "p50": {
+      "step1": {
+       "wallMs": 5325,
+       "inputTokens": 19158,
+       "outputTokens": 69
+      },
+      "step2": {
+       "wallMs": 5290,
+       "inputTokens": 19331,
+       "outputTokens": 58
+      },
+      "noTool": {
+       "wallMs": 4816,
+       "inputTokens": 19145,
+       "outputTokens": 25
+      },
+      "ask": {}
+     },
+     "promptChars": {
+      "step1": 65051,
+      "step2": 65506,
+      "noTool": 64984
+     }
+    }
+   },
+   "rows": [
+    {
+     "backend": "codex",
+     "sample": 0,
+     "step1": {
+      "ok": true,
+      "wallMs": 5325,
+      "inputTokens": 19158,
+      "outputTokens": 69,
+      "promptChars": 65051,
+      "calls": [
+       "read_file"
+      ],
+      "readsFile": true,
+      "message": ""
+     },
+     "step2": {
+      "ok": true,
+      "wallMs": 5290,
+      "inputTokens": 19331,
+      "outputTokens": 58,
+      "promptChars": 65506,
+      "calls": [],
+      "readsFile": false,
+      "message": "The file exports the `add` function.",
+      "namesAdd": true
+     },
+     "noTool": {
+      "ok": true,
+      "wallMs": 4816,
+      "inputTokens": 19145,
+      "outputTokens": 25,
+      "promptChars": 64984,
+      "calls": [],
+      "readsFile": false,
+      "message": "HTTP stands for Hypertext Transfer Protocol.",
+      "answersHttp": true
+     }
+    }
+   ]
+  }
+ }
+}

@@ -10,8 +10,15 @@
 // 6. M1: the model lists of both CLIs (docs/plans/phase-4-models.md M6). `--only models` runs M1
 //    alone: Claude's SDK `initialize` answer and `codex debug models`, no model call. W1 adds
 //    Claude's window per model (phase-4-context.md): `--model` + `get_context_usage`, no model call.
+// 7. I: that Codex has no tool of its own (phase-6-codex-isolation.md C6). `--only isolation` runs
+//    it alone (4 calls); its I1 part needs no model call.
 // Output: a JSON summary on stdout and in .bench/cli-verify-<timestamp>.json. Exits 1 when a
 // relied-on flag is missing (before any model call) or a safety invariant fails.
+// `--out <folder>` writes the help files, fixtures and summary there instead (docs/plans/
+// phase-5-windows.md I7). On Windows it is required, and the isolation control needs
+// `--allow-uncontained-control`; without them the script exits 1 before any CLI starts. The two
+// calls that start a CLI without a registry look the CLI up first (R8), since Windows cannot start
+// it by bare name.
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -35,11 +42,20 @@ import {
 } from '../src/core/process/claudeStream';
 import { makeEmptyDir, ProcessRegistry, removeDir, sleep } from '../src/core/process/runner';
 import { runClaudeOnce, runCodexOnce, type ClaudeRunResult } from '../src/core/process/oneShot';
+import {
+  claudeStructuredArgs,
+  claudeStructuredPrompt,
+  claudeStructuredSystem,
+} from '../src/core/backends/claudeCli';
+import { codexStructuredPrompt } from '../src/core/backends/codexCli';
 import { ANSWER_SCHEMA, parseEnvelope } from '../src/core/backends/structured';
 import { newToolNonce, toCliPrompt } from '../src/features/chat/messages';
+import { codexIsolation } from './lib/cli/codexIsolation';
 import { sanitizeJsonLine, sanitizeText } from './lib/cli/sanitize';
-import { evaluateInvariants } from './lib/cli/verifyInvariants';
-import { parseVerifyArgs } from './lib/cli/verifyArgs';
+import { auditLeakCount, evaluateInvariants, runFailed } from './lib/cli/verifyInvariants';
+import { parseVerifyArgs, verifyOutputDirs, verifyPreflight } from './lib/cli/verifyArgs';
+import { hostCliCommand } from './lib/cli/hostCli';
+import { isolatedEnv } from './lib/cli/isolatedEnv';
 import {
   buildClaudeModelProbeArgs,
   claudeContextUsageRequest,
@@ -54,9 +70,6 @@ import {
 import { claudeWindowFromLine, WINDOW_REQUEST_ID } from '../src/features/chat/modelWindows';
 
 const ROOT = join(__dirname, '..');
-const HELP_DIR = join(ROOT, 'docs', 'cli-help');
-const FIXTURE_DIR = join(ROOT, 'test', 'fixtures');
-const OUT_DIR = join(ROOT, '.bench');
 const HOME = homedir();
 const CLAUDE_TIMEOUT = 90_000;
 const CODEX_TIMEOUT = 180_000;
@@ -64,17 +77,27 @@ const OK_SYSTEM = 'You are a terse assistant. Follow the user instruction exactl
 /** A fixed, known-invalid API key for the authentication-failure capture (A1). */
 const INVALID_API_KEY = 'sk-ant-api03-magipilot-invalid-test-key';
 /**
- * `--only auth` runs A1 alone. Any other argument stops the script before a CLI starts: the full
- * run logs in and spends quota, so it runs only without arguments (inspection P3E-I003).
+ * `--only <part>` runs that part alone. Without `--only` the full run starts, which logs in and
+ * spends quota (inspection P3E-I003). `--out` and `--allow-uncontained-control` are not selectors:
+ * alone they start the full run too (on Windows only after the preflight below). An unknown
+ * argument or `--only` value stops the script with exit 2 before a CLI starts.
  */
-const ONLY = (() => {
+const ARGS = (() => {
   try {
-    return parseVerifyArgs(process.argv.slice(2)).only;
+    return parseVerifyArgs(process.argv.slice(2));
   } catch (err) {
     console.error(`cli-verify: ${(err as Error).message}`);
     process.exit(2);
   }
 })();
+const ONLY = ARGS.only;
+/** Windows rules (I7, E-i, E-k): checked here, before a registry exists or a CLI starts. */
+const REFUSAL = verifyPreflight(ARGS, process.platform, ROOT);
+if (REFUSAL !== undefined) {
+  console.error(REFUSAL);
+  process.exit(1);
+}
+const { help: HELP_DIR, fixtures: FIXTURE_DIR, summary: OUT_DIR } = verifyOutputDirs(ARGS, ROOT);
 
 const CLAUDE_FLAGS = [
   '--print',
@@ -119,18 +142,12 @@ registry.installExitHandlers();
 /** Under `--only auth`: the isolated environment and empty cwd of every CLI call (A1). */
 let isolation: { env: NodeJS.ProcessEnv; cwd: string } | undefined;
 
-function run(command: string, args: string[]): string {
-  return execFileSync(command, args, { encoding: 'utf8', timeout: 30_000, ...isolation });
-}
-
-/** An environment allowlist: PATH, LANG, TMPDIR and the given (empty) HOME, nothing else. */
-function isolatedEnv(home: string): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env.PATH ?? '',
-    LANG: process.env.LANG ?? 'en_US.UTF-8',
-    TMPDIR: process.env.TMPDIR ?? '/tmp',
-    HOME: home,
-  };
+function run(cli: 'claude' | 'codex', args: string[]): string {
+  return execFileSync(hostCliCommand(cli), args, {
+    encoding: 'utf8',
+    timeout: 30_000,
+    ...isolation,
+  });
 }
 
 function missingFlags(help: string, flags: readonly string[]): string[] {
@@ -213,8 +230,9 @@ async function claude(
 
 /**
  * A1: authentication failures, credential-isolated from the first call (phase-3-errors §3 step 1,
- * P3E-R001). Every CLI gets an environment allowlist (PATH, LANG, TMPDIR and an empty HOME), so no
- * inherited key, token or provider setting reaches it. Claude runs with --bare (no keychain or OAuth
+ * P3E-R001). Every CLI gets an environment allowlist (scripts/lib/cli/isolatedEnv.ts: PATH, LANG,
+ * TMPDIR and an empty HOME; on Windows the profile variables, CLAUDE_CONFIG_DIR and CODEX_HOME name
+ * the empty folder), so no inherited key, token or provider setting reaches it. Claude runs with --bare (no keychain or OAuth
  * login) and a known-invalid key; Codex runs with an empty CODEX_HOME, and `exec` runs only after
  * `codex login status` reports that it is not logged in. No call can log in or spend quota, and no
  * user auth file is read (AGENTS rule 4).
@@ -249,7 +267,7 @@ async function authFailures(): Promise<Record<string, unknown>> {
       removeDir(cwd);
     }
     const codexEnv = { ...env, CODEX_HOME: codexHome };
-    const gate = spawnSync('codex', ['login', 'status'], {
+    const gate = spawnSync(hostCliCommand('codex'), ['login', 'status'], {
       env: codexEnv,
       cwd: gateCwd,
       encoding: 'utf8',
@@ -441,7 +459,10 @@ async function modelWindows(): Promise<Record<string, unknown>> {
 
 async function structuredOutput(): Promise<Record<string, unknown>> {
   const nonce = newToolNonce();
-  const { system, prompt } = toCliPrompt(
+  // Fresh per run and named only in Claude's system prompt file: a model cannot guess it, so a call
+  // proves the CLI read the file (inspection STEP-COST-I002).
+  const toolName = `read_file_${newToolNonce().slice(0, 8)}`;
+  const { system, parts } = toCliPrompt(
     [{ role: 'user', text: 'What does README.md in my workspace say? Read it first.' }],
     () => false,
     undefined,
@@ -450,7 +471,7 @@ async function structuredOutput(): Promise<Record<string, unknown>> {
       tools: {
         specs: [
           {
-            name: 'read_file',
+            name: toolName,
             description: 'Reads a file of the workspace.',
             inputSchema: {
               type: 'object',
@@ -463,19 +484,18 @@ async function structuredOutput(): Promise<Record<string, unknown>> {
       },
     },
   );
-  const result: Record<string, unknown> = {};
+  if (!parts) throw new Error('a tool-mode prompt has parts');
+  const result: Record<string, unknown> = { toolName };
   {
     const rawLines: string[] = [];
     const dir = makeEmptyDir('magipilot-verify-structured-');
+    const systemDir = makeEmptyDir('magipilot-verify-system-');
     try {
+      const file = join(systemDir, 'system.md');
+      writeFileSync(file, claudeStructuredSystem(system, parts));
       const run = await claudeWithCwd(
-        buildClaudeArgs({
-          model: 'haiku',
-          systemPrompt: system,
-          partialMessages: false,
-          jsonSchema: JSON.stringify(ANSWER_SCHEMA),
-        }),
-        prompt,
+        claudeStructuredArgs('haiku', undefined, { file }),
+        claudeStructuredPrompt(parts),
         dir,
         rawLines,
       );
@@ -487,6 +507,7 @@ async function structuredOutput(): Promise<Record<string, unknown>> {
       writeFixture('claude/structured-tool-call.jsonl', rawLines, [dir]);
     } finally {
       removeDir(dir);
+      removeDir(systemDir);
     }
   }
   {
@@ -496,7 +517,7 @@ async function structuredOutput(): Promise<Record<string, unknown>> {
       effort: 'low',
       profile: 'lean',
       ignoreUserConfig: true,
-      prompt: `${system}\n\n${prompt}`,
+      prompt: codexStructuredPrompt(system, parts),
       timeoutMs: CODEX_TIMEOUT,
       rawLines,
       outputSchema: ANSWER_SCHEMA,
@@ -556,7 +577,7 @@ async function verify(): Promise<void> {
   log('help captured', summary.help);
   if (claudeMissingFlags.length > 0 || codexExecMissingFlags.length > 0) {
     // Do not make model calls with flags the installed CLI no longer has.
-    finish(summary);
+    await finish(summary);
     return;
   }
 
@@ -566,7 +587,7 @@ async function verify(): Promise<void> {
     summary.only = 'auth';
     checks.A1_authFailure = await authFailures();
     log('A1', checks.A1_authFailure);
-    finish(summary);
+    await finish(summary);
     return;
   }
   if (ONLY === 'models') {
@@ -575,14 +596,21 @@ async function verify(): Promise<void> {
     log('M1', checks.M1_models);
     checks.W1_windows = await modelWindows();
     log('W1', checks.W1_windows);
-    finish(summary);
+    await finish(summary);
     return;
   }
   if (ONLY === 'structured') {
     summary.only = 'structured';
     checks.S1_structuredOutput = await structuredOutput();
     log('S1', checks.S1_structuredOutput);
-    finish(summary);
+    await finish(summary);
+    return;
+  }
+  if (ONLY === 'isolation') {
+    summary.only = 'isolation';
+    checks.I_codexIsolation = await codexIsolation(registry);
+    log('I', checks.I_codexIsolation);
+    await finish(summary);
     return;
   }
   const base = { model: 'haiku', systemPrompt: OK_SYSTEM } as const;
@@ -818,7 +846,12 @@ async function verify(): Promise<void> {
       const result = await handle.done;
       checks.E8_codexStdinOpen = {
         stillRunningAfter10s,
-        exitAfterKill: { exitCode: result.exitCode, signal: result.signal },
+        // A Windows kill reports no signal (WIN-004): `killed` says the call was killed (L11).
+        exitAfterKill: {
+          exitCode: result.exitCode,
+          signal: result.signal,
+          killed: result.killed === true,
+        },
       };
     } finally {
       removeDir(dir);
@@ -967,26 +1000,34 @@ async function verify(): Promise<void> {
   checks.S1_structuredOutput = await structuredOutput();
   log('S1', checks.S1_structuredOutput);
 
-  finish(summary);
+  checks.I_codexIsolation = await codexIsolation(registry);
+  log('I', checks.I_codexIsolation);
+
+  await finish(summary);
 }
 
-/** Evaluates the invariants, writes the summary and sets the exit code. */
-function finish(summary: Record<string, unknown>): void {
-  const leaked = registry.leakedPids();
-  summary.processes = { started: registry.startedCount, leaked: leaked.length };
+/**
+ * Evaluates the invariants, writes the summary and sets the exit code. The leak count comes from
+ * `auditLeaks()` (L11): on win32 one process snapshot, which also sees a descendant that holds no
+ * pipe; when it fails the count is 'unknown' and the run fails.
+ */
+async function finish(summary: Record<string, unknown>): Promise<void> {
+  const leaked = await auditLeakCount(() => registry.auditLeaks());
+  const leakedCount = leaked === 'unknown' ? leaked : leaked.length;
+  summary.processes = { started: registry.startedCount, leaked: leakedCount };
   const report = evaluateInvariants(summary);
   summary.invariants = report;
   const outFile = join(OUT_DIR, `cli-verify-${Date.now()}.json`);
   writeFileSync(outFile, `${JSON.stringify(summary, null, 2)}\n`);
   console.log(JSON.stringify(summary, null, 2));
   console.log(`\nwritten: ${outFile}`);
-  console.log(`leaked: ${leaked.length}`);
+  console.log(`leaked: ${leakedCount}`);
   for (const warning of report.warnings) console.log(`WARN ${warning}`);
   for (const failure of report.failures) console.log(`FAIL ${failure}`);
   console.log(
     `invariants: ${report.passed.length} passed, ${report.warnings.length} warnings, ${report.failures.length} failed`,
   );
-  if (report.failures.length > 0) process.exitCode = 1;
+  if (runFailed(report, leaked)) process.exitCode = 1;
 }
 
 function log(label: string, value: unknown): void {

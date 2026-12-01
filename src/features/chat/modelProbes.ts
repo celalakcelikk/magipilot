@@ -8,8 +8,6 @@ import {
   claudeInitializeRequest,
 } from '../../core/process/cliArgs';
 import {
-  makeEmptyDir,
-  removeDir,
   stopWithin,
   type ProcessHandle,
   type ProcessRegistry,
@@ -36,6 +34,19 @@ export interface ProbeOptions {
   timeoutMs?: number;
 }
 
+/**
+ * A probe's private folder from the registry, which removes it at dispose (WIN-NORMAL-CLEANUP-1);
+ * undefined on a disposed registry, which starts nothing either (a refused start reads as
+ * `not-installed`).
+ */
+function privateDir(registry: ProcessRegistry, prefix: string): string | undefined {
+  try {
+    return registry.makeDir(prefix);
+  } catch {
+    return undefined;
+  }
+}
+
 function failureOf(result: ProcessResult): DiscoveryFailure {
   // A spawn error (ENOENT) ends with neither an exit code nor a signal.
   if (result.exitCode === null && result.signal === null && !result.timedOut && !result.aborted) {
@@ -55,7 +66,8 @@ export async function probeClaudeModels(
   path: string,
   options: ProbeOptions = {},
 ): Promise<DiscoveredModel[] | DiscoveryFailure> {
-  const cwd = makeEmptyDir('magipilot-models-');
+  const cwd = privateDir(registry, 'magipilot-models-');
+  if (cwd === undefined) return 'not-installed';
   try {
     let found: DiscoveredModel[] | undefined;
     let answered: () => void = () => undefined;
@@ -95,7 +107,7 @@ export async function probeClaudeModels(
     if (found !== undefined) return found.length > 0 ? found : 'no-models';
     return 'no-models';
   } finally {
-    removeDir(cwd);
+    registry.releaseDir(cwd);
   }
 }
 
@@ -112,7 +124,8 @@ export async function probeClaudeWindow(
   options: ProbeOptions = {},
 ): Promise<number | DiscoveryFailure> {
   if (!isModelId(model)) return 'unreadable';
-  const cwd = makeEmptyDir('magipilot-window-');
+  const cwd = privateDir(registry, 'magipilot-window-');
+  if (cwd === undefined) return 'not-installed';
   try {
     let found: number | null | undefined;
     let answered: () => void = () => undefined;
@@ -150,7 +163,7 @@ export async function probeClaudeWindow(
     if (result.timedOut || result.exitCode !== 0) return failureOf(result);
     return typeof found === 'number' ? found : 'unreadable';
   } finally {
-    removeDir(cwd);
+    registry.releaseDir(cwd);
   }
 }
 
@@ -160,7 +173,8 @@ export async function probeCodexModels(
   path: string,
   options: ProbeOptions = {},
 ): Promise<DiscoveredModel[] | DiscoveryFailure> {
-  const cwd = makeEmptyDir('magipilot-models-');
+  const cwd = privateDir(registry, 'magipilot-models-');
+  if (cwd === undefined) return 'not-installed';
   try {
     const lines: string[] = [];
     let chars = 0;
@@ -193,6 +207,6 @@ export async function probeCodexModels(
     if (models === undefined) return 'unreadable';
     return models.length > 0 ? models : 'no-models';
   } finally {
-    removeDir(cwd);
+    registry.releaseDir(cwd);
   }
 }

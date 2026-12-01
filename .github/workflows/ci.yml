@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -40,8 +40,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -56,8 +56,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -66,3 +66,31 @@ jobs:
         run: xvfb-run -a npm run test:integration
       - name: No process outlives VS Code (fake CLI, normal and crash)
         run: xvfb-run -a npm run smoke:processes
+
+  windows:
+    if: github.repository == 'celalakcelikk/magipilot'
+    # Windows x64 with the fake CLI. It supports one claim: the tests pass on Windows x64. Not a
+    # required check; real CLIs on Windows are proven on a Windows 11 ARM64 machine instead.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MAGIPILOT_REQUIRE_SYMLINKS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Temp folder and its native real path
+        run: node -e "const os=require('node:os');const fs=require('node:fs');console.log(os.tmpdir());console.log(fs.realpathSync.native(os.tmpdir()))"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:win32paths
+      - run: npm run package
+      - run: npm run package:check
+      - name: Integration tests (VS Code stable, fake CLI)
+        run: npm run test:integration
+      - name: No process outlives VS Code (fake CLI, normal and crash)
+        run: npm run smoke:processes

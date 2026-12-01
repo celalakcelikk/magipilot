@@ -1,0 +1,33 @@
+{
+  "models": [
+    {
+      "slug": "gpt-6-luna",
+      "display_name": "GPT-6-Luna",
+      "visibility": "list",
+      "default_reasoning_level": "medium",
+      "context_window": 272000,
+      "tool_mode": "code_mode_only",
+      "multi_agent_version": "v2",
+      "apply_patch_tool_type": "freeform",
+      "supports_search_tool": true,
+      "experimental_supported_tools": [
+        "send_user_message_async",
+        "clock"
+      ],
+      "shell_type": "unified_exec"
+    },
+    {
+      "slug": "gpt-5.6-luna",
+      "display_name": "GPT-5.6-Luna",
+      "visibility": "list",
+      "default_reasoning_level": "medium",
+      "context_window": 272000,
+      "tool_mode": "code_mode_only",
+      "multi_agent_version": "v1",
+      "apply_patch_tool_type": "freeform",
+      "supports_search_tool": true,
+      "experimental_supported_tools": [],
+      "shell_type": "unified_exec"
+    }
+  ]
+}

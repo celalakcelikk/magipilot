@@ -2,15 +2,20 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProcessRegistry } from '../../src/core/process/runner';
 import {
   probeClaudeModels,
   probeClaudeWindow,
   probeCodexModels,
 } from '../../src/features/chat/modelProbes';
+import { fakeCliCommand } from '../../scripts/lib/fakeCli.mjs';
 
-const FAKE = resolve(__dirname, '../fixtures/fake-cli/fake-cli.mjs');
+// T12: every test here starts the fake CLI.
+vi.setConfig({ testTimeout: 10_000 });
+
+// The .mjs on POSIX, out/test/fake-cli/fake-cli.exe on win32 (docs/plans/phase-5-windows.md T2).
+const FAKE = fakeCliCommand(resolve(__dirname, '../..'));
 
 interface LogEntry {
   args: string[];
@@ -134,7 +139,7 @@ describe('probeCodexModels (M3)', () => {
   it('reports an empty catalog, a hang, and a missing executable', async () => {
     delete process.env.FAKE_CLI_MODELS;
     expect(await probeCodexModels(registry, FAKE)).toBe('no-models');
-    process.env.FAKE_CLI_MODE = 'hang';
+    process.env.FAKE_CLI_MODE = 'catalog-hang';
     expect(await probeCodexModels(registry, FAKE, { timeoutMs: 500 })).toBe('timeout');
     expect(await probeCodexModels(registry, join(logDir, 'no-such-cli'))).toBe('not-installed');
   });

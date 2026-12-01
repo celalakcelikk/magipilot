@@ -14,7 +14,8 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { isExcluded } from '../../src/core/context/exclude';
+import { isExcluded, platformExcludeOptions } from '../../src/core/context/exclude';
+import { createPathOracle } from '../../src/core/context/pathOracle';
 import {
   inputExcluded,
   isCommandValue,
@@ -22,8 +23,10 @@ import {
   commandValues,
   isExcludedToolValue,
   mapInputStrings,
+  toolInputChecker,
   type ToolInputDeps,
 } from '../../src/features/chat/toolInput';
+import { FakeWinFs } from './helpers/fakeWinFs';
 
 const EXCLUDE = ['.env*', '*.pem', 'secrets/**'];
 let base: string;
@@ -34,8 +37,12 @@ let deps: ToolInputDeps;
 /** With a complete list of the excluded files. */
 let wild: ToolInputDeps;
 
+// Windows (docs/plans/phase-5-windows.md T7): the temp folder may be reached through an 8.3 short
+// name, which only the native real path expands.
+const realBase = process.platform === 'win32' ? realpathSync.native : realpathSync;
+
 beforeAll(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'magipilot-toolinput-')));
+  base = realBase(mkdtempSync(join(tmpdir(), 'magipilot-toolinput-')));
   rootA = join(base, 'a');
   rootB = join(base, 'b');
   mkdirSync(join(rootA, 'secrets'), { recursive: true });
@@ -339,9 +346,26 @@ describe('a workspace root reached through a symlink (re-inspection P4T-RI002)',
   });
 });
 
+describe('a junction to an excluded folder (docs/plans/phase-5-windows.md T7)', () => {
+  it('excludes a file reached through the junction by its realpath', () => {
+    // A junction on Windows; elsewhere the type is ignored and a folder symlink is made.
+    const junction = join(rootA, 'jdir');
+    symlinkSync(join(rootA, 'secrets'), junction, 'junction');
+    try {
+      expect(isExcludedToolValue(join('jdir', 'key'), wild)).toBe(true);
+      expect(isExcludedToolValue(join(junction, 'key'), wild)).toBe(true);
+      expect(isExcludedToolValue(`cat ${join('jdir', 'key')}`, wild, true)).toBe(true);
+      expect(isExcludedToolValue('grep -r KEY jdir', wild, true)).toBe(true);
+    } finally {
+      rmSync(junction, { recursive: false, force: true });
+    }
+  });
+});
+
 describe("wildcard characters in a root's own name (security review of 9cbceaa)", () => {
   it('keeps the root literal and matches only the pattern after the fixed folder', () => {
-    const odd = join(base, 'ro{o}t [1]*');
+    // Windows does not allow `*` in a name.
+    const odd = join(base, process.platform === 'win32' ? 'ro{o}t [1]' : 'ro{o}t [1]*');
     mkdirSync(join(odd, 'secrets'), { recursive: true });
     writeFileSync(join(odd, '.env'), 'K=1\n');
     writeFileSync(join(odd, 'secrets', 'key'), 'abc\n');
@@ -588,11 +612,13 @@ describe('command lines from an unknown folder (phase-4-hardening.md AC6)', () =
 
   it('(b) counts more than 32 folders as unknown', () => {
     const many = Array.from({ length: 33 }, (_, i) => `cd d${i}`);
-    // Folders /r/d0 … /r/d32 exist, one level deep.
+    // Folders /r/d0 … /r/d32 exist, one level deep (built with the platform's separator).
+    const r = join(sep, 'r');
     const anyFolder = {
-      roots: ['/r'],
+      roots: [r],
       realpath: (path: string) => path,
-      isDirectory: (path: string) => /^\/r\/d\d+$/.test(path),
+      isDirectory: (path: string) =>
+        path.startsWith(join(r, 'd')) && /^\d+$/.test(path.slice(r.length + 2)),
     };
     expect(commandFolders(many.slice(0, 32), anyFolder).unknown).toBe(false);
     expect(commandFolders(many, anyFolder).unknown).toBe(true);
@@ -787,5 +813,58 @@ describe('recursive searches and glob matches (inspection of the hardening loop)
       readdir: () => Array.from({ length: 5000 }, (_, i) => `f${i}`),
     };
     expect(run('cat src/*.ts', crowded)).toBe(true);
+  });
+});
+
+describe.skipIf(sep !== '\\')('network', () => {
+  // docs/plans/phase-5-windows.md P3, A7: on Windows a network value is excluded as a whole, and no
+  // lookup reaches a network path; a code comment that starts with `//` stays text.
+  const options = platformExcludeOptions('win32');
+  const setup = (roots: readonly string[]): { fs: FakeWinFs; check: (v: string) => boolean } => {
+    const fs = new FakeWinFs(['C:\\ws\\src\\a.ts', 'C:\\ws\\.env']);
+    const oracle = createPathOracle({
+      fs,
+      patterns: () => EXCLUDE,
+      options: () => options,
+      folders: () => roots,
+      asRelativePath: (path) => path,
+      gitRoots: () => roots,
+    });
+    const checker = toolInputChecker({
+      ...oracle.toolDeps(roots),
+      excludedPaths: new Set(['C:\\ws\\.env']),
+      excludedPathsComplete: true,
+    });
+    return { fs, check: (value) => checker(value, false) };
+  };
+
+  it('excludes a network value and a host URI with no lookup', () => {
+    const { fs, check } = setup(['C:\\ws']);
+    for (const value of [
+      '\\\\evil\\share\\x',
+      '//evil/share/x',
+      '\\\\?\\UNC\\evil\\share\\x',
+      'file://evil/share/x',
+    ]) {
+      expect(check(value), value).toBe(true);
+    }
+    expect(check('const a = 1;\n//TODO later')).toBe(false);
+    expect(fs.networkCalls()).toEqual([]);
+    expect(fs.calls.filter((call) => call.includes('TODO'))).toEqual([]);
+  });
+
+  it('a workspace folder on a share: an absolute local and a relative value', () => {
+    for (const root of ['\\\\srv\\share\\ws', '\\\\wsl.localhost\\Ubuntu\\home\\u\\ws']) {
+      const { fs, check } = setup([root]);
+      expect(check('src\\a.ts'), root).toBe(false);
+      expect(check('C:\\ws\\src\\a.ts'), root).toBe(false);
+      expect(fs.networkCalls(), root).toEqual([]);
+    }
+  });
+
+  it('positive control: a workspace path is looked up', () => {
+    const { fs, check } = setup(['C:\\ws']);
+    expect(check('src\\a.ts')).toBe(false);
+    expect(fs.calls.length).toBeGreaterThan(0);
   });
 });

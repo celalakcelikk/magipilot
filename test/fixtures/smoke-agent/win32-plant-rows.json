@@ -1,0 +1,14 @@
+{
+  "rows": [
+    {
+      "pid": 5420,
+      "exe": "<tmp>\\leak plants\\claude.exe",
+      "command": "\"<tmp>\\leak plants\\claude.exe\" -p --tools \"\" --model haiku --system-prompt-file \"<tmp>\\leak plants\\system.md\" --output-format stream-json --verbose --no-session-persistence --safe-mode --strict-mcp-config --setting-sources \"\" --json-schema \"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"answer\\\":{\\\"type\\\":\\\"string\\\"}}}\""
+    },
+    {
+      "pid": 6988,
+      "exe": "<tmp>\\leak plants\\codex.exe",
+      "command": "\"<tmp>\\leak plants\\codex.exe\" exec --json --ephemeral -s read-only -m gpt-6-luna -c \"model_reasoning_effort=\\\"medium\\\"\" --skip-git-repo-check -C \"<tmp>\\leak plants\" --ignore-rules --ignore-user-config --disable plugins --disable apps --disable multi_agent --disable shell_tool --disable unified_exec --disable view_image --disable image_generation --disable browser_use --disable computer_use --disable memories --disable sleep_tool --disable goals -c skills.include_instructions=false -c include_permissions_instructions=false -c include_collaboration_mode_instructions=false -c \"web_search=\\\"disabled\\\"\" -c tools.experimental_request_user_input.enabled=false -c \"model_catalog_json=\\\"<tmp>\\\\leak plants\\\\catalog.json\\\"\" --output-schema \"<tmp>\\leak plants\\output-schema.json\" -o \"<tmp>\\leak plants\\last-message.txt\" -"
+    }
+  ]
+}

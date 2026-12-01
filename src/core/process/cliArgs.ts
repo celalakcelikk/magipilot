@@ -6,7 +6,11 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
 export interface ClaudeArgsOptions {
   model: string;
-  systemPrompt: string;
+  /**
+   * The text, or a file that holds it (`--system-prompt-file`, for text too large or too variable
+   * for an argument: phase-6-step-cost.md D1, D6).
+   */
+  systemPrompt: string | { file: string };
   /** "stream-json" keeps one conversation open and reads user messages from stdin. */
   inputFormat?: 'text' | 'stream-json';
   /** Emit token deltas (needed for time-to-first-text). Default true. */
@@ -46,8 +50,9 @@ export function buildClaudeArgs(options: ClaudeArgsOptions): string[] {
     '',
     '--model',
     options.model,
-    '--system-prompt',
-    options.systemPrompt,
+    ...(typeof options.systemPrompt === 'string'
+      ? ['--system-prompt', options.systemPrompt]
+      : ['--system-prompt-file', options.systemPrompt.file]),
     '--output-format',
     'stream-json',
   ];
@@ -157,6 +162,13 @@ export interface CodexArgsOptions {
    * (`magipilot.chat.codex.maxContextWindow`, phase-4-context.md W5). Absent: Codex's default.
    */
   contextWindow?: number;
+  /**
+   * `-c model_catalog_json=<file>`: the private one-model catalog that removes Codex's own tools
+   * (codexToolFree.ts). The lean flags alone do not: the catalog sets `tool_mode`.
+   */
+  catalogPath?: string;
+  /** Only true for cli:verify's rollout check: Codex then keeps its session file. */
+  persistSession?: boolean;
 }
 
 /** The Codex model catalog (M3): `codex debug models`, refreshed from the service (D3). */
@@ -168,6 +180,9 @@ export const CODEX_LEAN_CONFIG = [
   'skills.include_instructions=false',
   'include_permissions_instructions=false',
   'include_collaboration_mode_instructions=false',
+  // Not trimmed by what prompt-input shows: it never lists the sign-in tools (phase-6-codex-isolation D4).
+  'web_search="disabled"',
+  'tools.experimental_request_user_input.enabled=false',
 ] as const;
 
 export const CODEX_LEAN_DISABLED_FEATURES = [
@@ -181,13 +196,53 @@ export const CODEX_LEAN_DISABLED_FEATURES = [
   'browser_use',
   'computer_use',
   'memories',
+  'sleep_tool',
+  'goals',
 ] as const;
+
+/**
+ * The `--disable` and `-c` pairs of the lean profile. `codex exec`, the runtime self-check and
+ * cli-verify's isolation check share them, so what is checked is what runs.
+ */
+export function codexLeanArgs(catalogPath?: string): string[] {
+  const args: string[] = [];
+  for (const feature of CODEX_LEAN_DISABLED_FEATURES) args.push('--disable', feature);
+  for (const entry of CODEX_LEAN_CONFIG) args.push('-c', entry);
+  if (catalogPath !== undefined) {
+    args.push('-c', `model_catalog_json=${JSON.stringify(catalogPath)}`);
+  }
+  return args;
+}
+
+/**
+ * `codex debug prompt-input`: the tools the model would get, without a model call. It takes neither
+ * `-m` nor `--ignore-user-config`, so the model goes through `-c` and the caller points CODEX_HOME
+ * at an empty folder. The prompt is fixed: nothing of the request goes here.
+ */
+export function buildCodexPromptInputArgs(
+  model: string,
+  effort: Effort,
+  catalogPath: string,
+): string[] {
+  return [
+    'debug',
+    'prompt-input',
+    '-c',
+    `model=${JSON.stringify(model)}`,
+    '-c',
+    `model_reasoning_effort="${effort}"`,
+    ...codexLeanArgs(catalogPath),
+    'Reply with OK.',
+  ];
+}
 
 export function buildCodexArgs(options: CodexArgsOptions): string[] {
   const args = [
     'exec',
     '--json',
-    '--ephemeral',
+    ...(options.persistSession ? [] : ['--ephemeral']),
+    // Passed on every platform. On Windows it is not a protection layer: whether Codex applies a
+    // sandbox there was not tested, and the tool-free catalog and its check are the protection.
     '-s',
     'read-only',
     '-m',
@@ -205,15 +260,10 @@ export function buildCodexArgs(options: CodexArgsOptions): string[] {
   if (options.ignoreUserConfig ?? true) {
     args.push('--ignore-user-config');
   }
-  const disabled =
-    (options.profile ?? 'lean') === 'lean' ? CODEX_LEAN_DISABLED_FEATURES : ['plugins', 'apps'];
-  for (const feature of disabled) {
-    args.push('--disable', feature);
-  }
   if ((options.profile ?? 'lean') === 'lean') {
-    for (const entry of CODEX_LEAN_CONFIG) {
-      args.push('-c', entry);
-    }
+    args.push(...codexLeanArgs(options.catalogPath));
+  } else {
+    args.push('--disable', 'plugins', '--disable', 'apps');
   }
   if (options.outputSchemaPath !== undefined) {
     args.push('--output-schema', options.outputSchemaPath);

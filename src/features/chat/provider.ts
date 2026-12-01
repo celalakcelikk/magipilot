@@ -11,10 +11,12 @@ import {
   InvalidAnswerError,
   isStructuredChatBackend,
   validateToolCalls,
+  type StructuredUsage,
 } from '../../core/backends/structured';
 import type { Backend } from '../../core/backends/types';
 import type { Effort } from '../../core/process/cliArgs';
 import { probeExecutable, type ProcessRegistry } from '../../core/process/runner';
+import { withTestRequest } from '../../core/process/testRequest';
 import type { EchoChatProvider } from '../../spike/echoProvider';
 import type { Log } from '../../ui/log';
 import { platformExcludeOptions } from '../../core/context/exclude';
@@ -22,6 +24,7 @@ import { failureMessage, isCliFailure, type CliName } from '../../core/backends/
 import { ChatStats } from '../../metrics';
 import { redactExcludedLines, type ExcludedContent } from './contentGuard';
 import { exchangeStarts, trimNotice, trimToTier } from './contextTrim';
+import { readForDispatch, refusalText, TTL_MS } from './coverage';
 import { readStable } from './indexCache';
 import {
   allIdOnlyNames,
@@ -47,21 +50,39 @@ import {
   chosenTier,
   parseChatModelId,
   requestBudget,
-  supportsToolCalling,
+  toolCallingFor,
   type ChatBackendId,
   type ChatModelDescriptor,
   effortFor,
+  HiddenModelsNotices,
   type ModelConfigurationSchema,
 } from './models';
-import { commandValues, inputExcluded, isCommandValue } from './toolInput';
+import {
+  shapeRecord,
+  type RawPart,
+  type RawRequest,
+  type RawResultItem,
+  type ShapeRecord,
+} from './requestShape';
+import type { ToolInputCall } from './toolInput';
 import { mergeModels, type DiscoveredModel } from './modelDiscovery';
+import { forbiddenOfferedTools } from './testToolGate';
 
 /** Per-request limit for chat (D9); Copilot's own cancel usually comes first. */
 export const CHAT_TIMEOUT_MS = 10 * 60_000;
 const ECHO_PREFIX = 'magipilot-echo';
 const AVAILABILITY_TTL_MS = 60_000;
 
+/** A request, or the commit-message command, while the chat models are off (phase-6-chat-switch.md D4, D6). */
+export const CHAT_OFF_MESSAGE =
+  'Magipilot: the chat models are turned off (magipilot.chat.enabled). Run "Magipilot: Turn Chat Models On" to use them.';
+
 export interface ChatSettings {
+  /**
+   * `magipilot.chat.enabled` (phase-6-chat-switch.md): false offers no CLI model and starts no
+   * CLI for chat. Absent = on.
+   */
+  enabled?: boolean;
   claudeModels: string[];
   codexModels: string[];
   claudePath: string;
@@ -94,15 +115,27 @@ export interface ChatProviderDeps {
   /** Bumped when the exclusion settings or the workspace folders change (FOLLOWUP-I003). */
   exclusionGeneration?(): number;
   /**
-   * A checker, for one request, of whether a string value of a tool call's input names an
-   * excluded file (T8); `guard` is that request's index, `commands` the conversation's command
-   * lines, whose changes of folder the checker follows (phase-4-hardening.md AC6). Without it,
+   * Policy Y (docs/plans/phase-5-windows.md P16, "Content coverage under Y"): a request is refused
+   * while the content index's coverage is incomplete and a pattern is set. `extension.ts` passes
+   * true on win32; the provider holds no platform condition (A3). Left out: never enforced.
+   */
+  coverageEnforced?(): boolean;
+  /** The `magipilot.exclude` patterns: policy Y and the age check apply only while one is set. */
+  excludePatterns?(): readonly string[];
+  /** The content index's own clock, which dates its builds (P16, "Index age at dispatch"). */
+  indexClock?(): number;
+  /** A refused request's reason words (fixed words only, rule 7; the test API reads them). */
+  onRefused?(reasons: readonly string[]): void;
+  /**
+   * The verdicts, for one request, of whether a tool call's input names an excluded file (T8):
+   * `guard` is that request's index, `calls` every tool call of the request, whose command lines'
+   * changes of folder the checker follows (phase-4-hardening.md AC6). Synchronous (D-l). Without it,
    * every tool result counts as excluded.
    */
-  toolInputChecker?(
+  toolInputVerdicts?(
     guard: ExcludedContent,
-    commands: readonly string[] | undefined,
-  ): (value: string, command: boolean) => boolean;
+    calls: readonly ToolInputCall[],
+  ): (input: unknown, toolName: string) => boolean;
   /** Faz 0 echo models, test mode only (D11). */
   echo?: EchoChatProvider;
   /**
@@ -143,8 +176,31 @@ export interface ChatRecord {
   toolCalls: number;
   /** `Auto` or `Required` when the request offered tools (meta). */
   toolMode?: string;
+  /** The effort the CLI ran at; absent when Claude Code picks its own (phase-6 B4 C12). */
+  effort?: string;
+  /**
+   * True when `effort` is the model's default level. VS Code 1.146 passes the default as if it
+   * were chosen, so a default the user picked on purpose looks the same.
+   */
+  effortDefault?: boolean;
+  /** Tool mode: input tokens of the CLI call, and those read from the prompt cache (meta). */
+  inputTokens?: number;
+  cachedTokens?: number;
+  /**
+   * The same two numbers for the call's first API call alone: only these show reuse between
+   * steps, since a later API call of the same CLI call reads what the first wrote
+   * (phase-6-step-cost.md D5).
+   */
+  firstCallInputTokens?: number;
+  firstCallCachedTokens?: number;
   /** The context size the user chose for this request; absent for the full size (S5). */
   contextTier?: number;
+  /**
+   * Who sent the request, as VS Code 1.144 tells a provider (`requestInitiator`): an extension's
+   * id, or `core` for VS Code itself, such as an agent session's model bridge
+   * (phase-6-model-card.md P7). Meta only; absent when VS Code gives none or an unusual value.
+   */
+  initiator?: string;
   /** Messages left out to fit `contextTier` (S3, S5). */
   droppedMessages: number;
   /** The current exchange alone was larger than `contextTier` (S3, D4). */
@@ -154,6 +210,16 @@ export interface ChatRecord {
    * marker. Only the yes/no result is kept — never the text.
    */
   markers?: Record<string, boolean>;
+  /**
+   * The names of the tools the model called, in order, at most 20 (phase-6-agents-docs.md A3):
+   * Copilot Chat's tool names only, never an input or a result.
+   */
+  calledTools?: string[];
+  /**
+   * Test only (`MAGIPILOT_PROMPT_MARKERS`, comma-separated): whether the CLI prompt (system text
+   * and prompt) contained each word (A3). Only yes/no, never the text, and never logged.
+   */
+  promptMarkers?: Record<string, boolean>;
 }
 
 const LABEL: Record<ChatBackendId, string> = {
@@ -234,6 +300,68 @@ function requestMessageOf(message: vscode.LanguageModelChatRequestMessage): Requ
   };
 }
 
+/** A tool result's content item for the request shape (compat check D1); text is never kept. */
+function rawResultItem(item: unknown): RawResultItem {
+  if (item instanceof vscode.LanguageModelTextPart) return { kind: 'text', text: item.value };
+  if (item instanceof vscode.LanguageModelDataPart) {
+    return TEXT_MIME.test(item.mimeType)
+      ? { kind: 'data', mime: item.mimeType, text: new TextDecoder().decode(item.data) }
+      : { kind: 'data', mime: item.mimeType };
+  }
+  if (item instanceof vscode.LanguageModelPromptTsxPart) {
+    return { kind: 'promptTsx', text: tsxText(item.value, []).join('') };
+  }
+  return { kind: 'unknown' };
+}
+
+/**
+ * The raw descriptor of a request, before `roleOf`, `textOf` and `requestMessageOf` fold role 3
+ * and unknown parts away (compat check D1). Test mode only; the shape keeps classes, not text.
+ */
+function rawRequest(
+  messages: readonly vscode.LanguageModelChatRequestMessage[],
+  options: vscode.ProvideLanguageModelChatResponseOptions,
+): RawRequest {
+  const record = options as unknown as Record<string, unknown>;
+  const configuration = record.modelConfiguration;
+  const mode = options.toolMode as unknown;
+  return {
+    messages: messages.map((message) => ({
+      role: Number(message.role),
+      parts: message.content.map((part: unknown): RawPart => {
+        if (part instanceof vscode.LanguageModelTextPart) return { kind: 'text', text: part.value };
+        if (part instanceof vscode.LanguageModelToolCallPart) {
+          return { kind: 'toolCall', callId: part.callId };
+        }
+        if (part instanceof vscode.LanguageModelToolResultPart) {
+          return {
+            kind: 'toolResult',
+            callId: part.callId,
+            content: part.content.map(rawResultItem),
+          };
+        }
+        return {
+          kind: 'unknown',
+          keys: typeof part === 'object' && part !== null ? Object.keys(part) : [typeof part],
+        };
+      }),
+    })),
+    optionKeys: Object.keys(record),
+    configurationKeys:
+      typeof configuration === 'object' && configuration !== null ? Object.keys(configuration) : [],
+    initiator: record.requestInitiator,
+    toolMode:
+      mode === undefined
+        ? 'absent'
+        : mode === vscode.LanguageModelChatToolMode.Auto
+          ? 'auto'
+          : mode === vscode.LanguageModelChatToolMode.Required
+            ? 'required'
+            : 'other',
+    offeredTools: (options.tools ?? []).map((tool) => tool.name),
+  };
+}
+
 /** A call id for a reported tool call; Copilot pairs the result with it. */
 function newCallId(): string {
   return `call_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
@@ -248,24 +376,31 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
   readonly onDidChangeLanguageModelChatInformation = this.changed.event;
   private readonly backends = new Map<string, Backend>();
   private readonly history: ChatRecord[] = [];
+  /** Request shapes, test mode only (compat check D1); classes, no content. */
+  private readonly shapes: ShapeRecord[] = [];
+  /** The last test request id given to a shape record (COMPAT-F2). */
+  private testRequests = 0;
   /** Per-model counts for the whole window, not bounded by the history (METRICS-003). */
   readonly stats = new ChatStats();
   private active = 0;
+  /** The requests running now, so a change of the exclusions can stop them. */
+  private readonly running = new Set<AbortController>();
+  /** Requests stopped by `exclusionsChanged`, not by the user. */
+  private readonly stoppedByExclusions = new WeakSet<AbortController>();
   /**
    * CLI calls started (test only: smoke tests cap them before a call starts, inspection
    * P4T-I003; `MAGIPILOT_TEST_MAX_CLI_CALLS` with `MAGIPILOT_TEST=1`).
    */
   private cliStarts = 0;
+  /**
+   * CLI requests refused because they were offered a tool the test forbids (test only:
+   * `smoke:agent --profile-dir`, WIN5C-009; `MAGIPILOT_TEST_FORBID_TOOLS` with `MAGIPILOT_TEST=1`).
+   */
+  private forbiddenRefusals = 0;
   /** Parts reported by the latest request so far (a count only; smoke tests cancel on it). */
   private latestParts = 0;
-  /**
-   * `<cli> --version` results per executable path. Kept apart from the chat backends: a
-   * settings refresh disposes those, and must not abort a running availability probe (which
-   * would report the CLI as missing).
-   */
-  private readonly hiddenNotices = new Set<string>();
-  /** Hidden-model reasons already logged (a notice is shown only for a configured list). */
-  private readonly loggedHidden = new Set<string>();
+  /** G4 and phase-3 AC5: the hidden-models notices of this session, decided in models.ts. */
+  private readonly hiddenModels = new HiddenModelsNotices();
   /** Bumped by refresh() (chat settings changed). */
   private settingsGeneration = 0;
   /**
@@ -280,6 +415,11 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
    * (phase-4-context.md W5). Cleared by refresh(), so a request never uses old settings' value.
    */
   private readonly offered = new Map<string, ChatModelDescriptor>();
+  /**
+   * `<cli> --version` results per executable path. Kept apart from the chat backends: a
+   * settings refresh disposes those, and must not abort a running availability probe (which
+   * would report the CLI as missing).
+   */
   private readonly availability = new Map<
     string,
     { at: number; value?: boolean; pending?: Promise<boolean> }
@@ -316,8 +456,25 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     this.changed.fire();
   }
 
+  /**
+   * `magipilot.exclude` or the workspace folders changed. Every running request was filtered under
+   * the old exclusions, and a backend may still be preparing (Codex's tool check) before its CLI
+   * reads the prompt, so all of them stop and say so (phase-6-codex-isolation.md, B4-I001).
+   */
+  exclusionsChanged(): void {
+    for (const controller of this.running) {
+      this.stoppedByExclusions.add(controller);
+      controller.abort();
+    }
+  }
+
   get records(): readonly ChatRecord[] {
     return this.history;
+  }
+
+  /** The request shapes recorded under `MAGIPILOT_TEST=1` (compat check D1). */
+  get requestShapes(): readonly ShapeRecord[] {
+    return this.shapes;
   }
 
   /** Requests currently being answered (smoke tests wait on this before cancelling). */
@@ -331,8 +488,22 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     return this.cliStarts;
   }
 
+  /** CLI requests refused for a forbidden offered tool (test API; WIN5C-009). */
+  get forbiddenToolRefusals(): number {
+    return this.forbiddenRefusals;
+  }
+
   get partsInFlight(): number {
     return this.active > 0 ? this.latestParts : 0;
+  }
+
+  /**
+   * The effort the CLI runs at: the picker's, or for Codex, which needs one, `magipilot.codex.effort`
+   * when the picker gives none (a configured model without a catalog entry). Undefined: Claude
+   * Code picks its own. The backend and the request record both use it (B4-I002).
+   */
+  private ranEffort(backend: ChatBackendId, effort?: Effort): Effort | undefined {
+    return backend === 'codex-cli' ? (effort ?? this.deps.settings().codexEffort) : effort;
   }
 
   /**
@@ -363,7 +534,7 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
         : new CodexCliBackend({
             path: settings.codexPath,
             model,
-            effort: effort ?? settings.codexEffort,
+            effort: this.ranEffort(backend, effort)!,
             timeoutMs: CHAT_TIMEOUT_MS,
             processes: this.deps.processes,
             ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -374,7 +545,7 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
 
   /** Keys of the hidden-model notices shown in this session (meta; tests read them). */
   get hiddenModelNotices(): readonly string[] {
-    return [...this.hiddenNotices];
+    return this.hiddenModels.keys();
   }
 
   /**
@@ -388,29 +559,18 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     shown: boolean,
     trusted: boolean,
   ): void {
-    if (!inPlay || shown) return;
-    const reason = !trusted
-      ? 'untrusted'
-      : process.platform === 'win32'
-        ? 'windows'
-        : 'not-installed';
-    // Untrusted and Windows hide both CLIs: one notice covers them.
-    const key = reason === 'not-installed' ? `${cli}:not-installed` : reason;
-    if (!this.loggedHidden.has(key)) {
-      this.loggedHidden.add(key);
-      this.deps.log.warn('chat models hidden', { cli, reason });
-    }
-    // Only discovery put this CLI in play (no configured model): the notice is shown once per
-    // installation, not at every start, so a user without that CLI is told but not nagged
-    // (inspection P4M-I004).
-    if (!configured) {
-      const remembered = `discovery:${key}`;
-      if (this.deps.noticeMemory?.has(remembered)) return;
-      this.deps.noticeMemory?.add(remembered);
-    }
-    if (this.hiddenNotices.has(key)) return;
-    this.hiddenNotices.add(key);
-    if (reason === 'not-installed') {
+    // What to log and show is decided in models.ts (HiddenModelsNotices, G4): once per key in a
+    // session, and without a configured model once per installation (inspection P4M-I004).
+    const show = this.hiddenModels.take(
+      cli,
+      { inPlay, configured, shown, trusted },
+      {
+        log: (meta) => this.deps.log.warn('chat models hidden', meta),
+        memory: this.deps.noticeMemory,
+      },
+    );
+    if (show === undefined) return;
+    if (show === 'not-installed') {
       const label = cli === 'claude' ? 'Claude (CLI)' : 'Codex (CLI)';
       void vscode.window
         .showWarningMessage(
@@ -428,9 +588,7 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
       return;
     }
     void vscode.window.showWarningMessage(
-      reason === 'untrusted'
-        ? 'Magipilot: the Claude (CLI) and Codex (CLI) models are hidden in untrusted workspaces. Trust the workspace to use them.'
-        : 'Magipilot: the Claude (CLI) and Codex (CLI) models are not available on Windows.',
+      'Magipilot: the Claude (CLI) and Codex (CLI) models are hidden in untrusted workspaces. Trust the workspace to use them.',
     );
   }
 
@@ -466,8 +624,13 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
   /** The models under the settings of `generation`; undefined when they changed meanwhile. */
   private async modelsFor(generation: number): Promise<ChatModelDescriptor[] | undefined> {
     const settings = this.deps.settings();
+    // Off (phase-6-chat-switch.md D3): no model, before any probe, notice, discovery or window read.
+    if (settings.enabled === false) {
+      this.offered.clear();
+      return [];
+    }
     const trusted = this.deps.isTrusted();
-    const gatesOpen = trusted && process.platform !== 'win32';
+    const gatesOpen = trusted;
     // A CLI is in play when discovery is on or its list is not empty (phase-4-models.md M5): then
     // it is probed, and a missing CLI raises the hidden-model notice.
     const discovery = settings.discoverModels === true ? this.deps.discovery : undefined;
@@ -592,14 +755,16 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
         tooltip: model.tooltip,
         maxInputTokens: model.maxInputTokens,
         maxOutputTokens: model.maxOutputTokens,
-        // Not in the stable API; VS Code 1.144 reads both from any provider (phase-4-effort.md
-        // D1): the context size it shows, and the picker's "Thinking effort" submenu.
+        // Not in the stable API; VS Code 1.144 reads these from any provider (phase-4-effort.md
+        // D1, phase-6-model-card.md C2): the context size it shows, the card's info line, and
+        // the picker's effort and size choices.
         maxContextWindowTokens: model.maxContextWindowTokens,
+        infoText: { ...model.infoText },
         ...(model.configurationSchema
           ? { configurationSchema: withTestTierDefault(model, model.configurationSchema) }
           : {}),
         capabilities: {
-          toolCalling: toolCalling && supportsToolCalling(model.family),
+          toolCalling: toolCallingFor(toolCalling, model.family),
           imageInput: false,
         },
       })),
@@ -613,6 +778,20 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     progress: vscode.Progress<vscode.LanguageModelResponsePart>,
     token: vscode.CancellationToken,
   ): Promise<void> {
+    // Test mode only (compat check D1): the shape of what Copilot sent, before the echo short-cut
+    // and before any conversion. Classes and marker yes/no values only, never text. Its request id
+    // goes to the CLI processes this request starts (COMPAT-F2).
+    let testRequest: number | undefined;
+    if (process.env.MAGIPILOT_TEST === '1') {
+      const markers = (process.env.MAGIPILOT_PROMPT_MARKERS ?? '').split(',').filter(Boolean);
+      testRequest = ++this.testRequests;
+      // Never trimmed: the compat run reads records by index, so a dropped record would hide a
+      // scenario. A test run sends few requests; production never records.
+      this.shapes.push({
+        ...shapeRecord(model.id, rawRequest(messages, options), markers),
+        request: testRequest,
+      });
+    }
     if (model.id.startsWith(ECHO_PREFIX) && this.deps.echo) {
       return this.deps.echo.provideLanguageModelChatResponse(
         model,
@@ -624,8 +803,10 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     }
     const parsed = parseChatModelId(model.id);
     if (!parsed) throw new Error(`Magipilot: unknown model`);
-    if (!this.deps.isTrusted() || process.platform === 'win32') {
-      throw new Error('Magipilot: CLI models are disabled in untrusted workspaces and on Windows');
+    // VS Code may still hold the list from before the models were turned off (D4).
+    if (this.deps.settings().enabled === false) throw new Error(CHAT_OFF_MESSAGE);
+    if (!this.deps.isTrusted()) {
+      throw new Error('Magipilot: CLI models are disabled in untrusted workspaces');
     }
     // One settings generation for the whole request (inspection P4PICK-I001): these settings, the
     // model resolved below and the backend started at the end all belong to it; a change while the
@@ -658,7 +839,7 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     // Tool calling off: exactly the Faz 3 conversion, tool parts as the placeholder (AC1). On:
     // tool parts are rendered between per-request boundaries, and the result of a call whose input
     // names an excluded file is dropped as a whole (T6, T8).
-    const toolCalling = settings.toolCalling && supportsToolCalling(parsed.backend);
+    const toolCalling = toolCallingFor(settings.toolCalling, parsed.backend);
     const toolNonce = toolCalling ? newToolNonce() : undefined;
     const tools = toolCalling ? (options.tools ?? []) : [];
     const requestMessages = toolNonce !== undefined ? messages.map(requestMessageOf) : undefined;
@@ -675,23 +856,54 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     const texts = firstTurns.map((turn) => turn.text);
     const resolveNames = this.deps.resolveNames?.bind(this.deps);
     const resolvedAt = Date.now();
-    const read = await readStable(
-      () => this.deps.exclusionGeneration?.() ?? 0,
-      async () => {
-        let guard: ExcludedContent | undefined;
-        try {
-          guard = await this.deps.guard?.();
-        } catch {
-          // The parser still applies; only the net is missing for this request.
-          this.deps.log.warn('exclude index failed');
-        }
-        const resolved = resolveNames
-          ? await idOnlyNamesForRequest(texts, guard?.names, resolveNames, matchOptions)
-          : undefined;
-        return { guard, resolved };
+    // Policy Y and the index age at dispatch (P16, round 14 and round 15): the read (the guard and
+    // the names resolved under one generation), the coverage decision, the age check on the index's
+    // own clock and at most one redo all run in `readForDispatch`; only its final guard, names and
+    // `stable` are used below. The decision runs outside the `try` around the guard, so a thrown
+    // build refuses (`failed`) where it is enforced, instead of sending without the content net.
+    const read = await readForDispatch({
+      read: async () => {
+        const stable = await readStable(
+          () => this.deps.exclusionGeneration?.() ?? 0,
+          async () => {
+            let guard: ExcludedContent | undefined;
+            try {
+              guard = await this.deps.guard?.();
+            } catch {
+              // The parser still applies; only the net is missing for this request.
+              this.deps.log.warn('exclude index failed');
+            }
+            const resolved = resolveNames
+              ? await idOnlyNamesForRequest(texts, guard?.names, resolveNames, matchOptions)
+              : undefined;
+            return { guard, resolved };
+          },
+        );
+        return { guard: stable.value.guard, names: stable.value.resolved, stable: stable.stable };
       },
-    );
-    const { guard, resolved } = read.value;
+      now: () => this.deps.indexClock?.() ?? performance.now(),
+      ttlMs: TTL_MS,
+      enforced: this.deps.coverageEnforced?.() === true,
+      patterns: () => this.deps.excludePatterns?.() ?? [],
+    });
+    if (read.refuse !== undefined) {
+      // An error into the chat, not a notice; before the request's CLI process starts. No await
+      // lies between the final age check above and the backend's start below.
+      this.deps.log.warn('chat refused', {
+        backend: parsed.backend,
+        reasons: read.refuse.join(','),
+      });
+      this.deps.onRefused?.(read.refuse);
+      // LINKOUT-6 (round 19): the guard's coverage count picks `failed`'s own text for a
+      // search.followSymlinks value that is not a boolean.
+      throw new Error(
+        refusalText(read.refuse, {
+          settingInvalid: (read.guard?.coverage?.settingInvalid ?? 0) > 0,
+        }),
+      );
+    }
+    const guard = read.guard;
+    const resolved = read.names;
     let idOnlyNames = resolved?.names;
     if (!read.stable) {
       // The settings kept changing while the request read them: every id-only attachment goes.
@@ -717,21 +929,19 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     // (inspection P4T-I001, re-inspection P4T-RI001; the result side is primary).
     let turns = firstTurns;
     if (requestMessages && toolNonce !== undefined) {
-      const commands = commandValues(
-        requestMessages.flatMap((message) =>
-          message.parts.flatMap((part) => (part.kind === 'toolCall' ? [part] : [])),
-        ),
+      const calls = requestMessages.flatMap((message) =>
+        message.parts.flatMap((part) => (part.kind === 'toolCall' ? [part] : [])),
       );
-      const checker =
+      // Every tool input of the request (the whole conversation's calls), classified before any
+      // part is rendered on Windows, lazily off Windows (docs/plans/phase-5c-windows-tools.md D-l).
+      const verdicts =
         guard !== undefined && read.stable
-          ? this.deps.toolInputChecker?.(guard, commands)
+          ? this.deps.toolInputVerdicts?.(guard, calls)
           : undefined;
       turns = toolTurns(
         requestMessages,
         toolNonce,
-        (input, toolName) =>
-          checker === undefined ||
-          inputExcluded(input, (value, key) => checker(value, isCommandValue(toolName, key))),
+        (input, toolName) => verdicts === undefined || verdicts(input, toolName),
         {
           // Without the index (it failed), the evidence and diff filters still apply to inputs.
           input: (text) =>
@@ -777,6 +987,7 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     const configuration = (options as { modelConfiguration?: Record<string, unknown> })
       .modelConfiguration;
     const tier = chosenTier(current.contextTiers, configuration?.contextTier);
+    const initiator = (options as { requestInitiator?: unknown }).requestInitiator;
     const trim =
       tier !== undefined
         ? trimToTier(
@@ -795,13 +1006,14 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
       (sum, removed, i) => (trim && !trim.keep[i] ? sum : sum + removed),
       0,
     );
-    const { system, prompt } = assembleCliPrompt(kept, promptOptions);
+    const { system, prompt, parts: promptParts } = assembleCliPrompt(kept, promptOptions);
     // The picker's effort (E2), checked against the levels this model offers: VS Code passes the
     // model information it got from currentModels() back, schema included.
-    const effort = effortFor(
-      (model as { configurationSchema?: ModelConfigurationSchema }).configurationSchema,
-      configuration?.reasoningEffort,
-    ) as Effort | undefined;
+    const schema = (model as { configurationSchema?: ModelConfigurationSchema })
+      .configurationSchema;
+    const effort = effortFor(schema, configuration?.reasoningEffort) as Effort | undefined;
+    const defaultEffort = effortFor(schema, undefined);
+    const ranEffort = this.ranEffort(parsed.backend, effort);
     // No await lies between this check and the backend's start.
     if (generation !== this.settingsGeneration) {
       this.deps.log.warn('chat settings changed', { backend: parsed.backend });
@@ -835,7 +1047,10 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
     let outputChars = 0;
     let parts = 0;
     let toolCalls = 0;
+    let usage: StructuredUsage | undefined;
+    const calledTools: string[] = [];
     const markers = (process.env.MAGIPILOT_CHAT_MARKERS ?? '').split(',').filter(Boolean);
+    const promptWords = (process.env.MAGIPILOT_PROMPT_MARKERS ?? '').split(',').filter(Boolean);
     let output = markers.length > 0 ? '' : undefined;
     const finish = (outcome: ChatRecord['outcome']): void => {
       const record: ChatRecord = {
@@ -850,19 +1065,45 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
         tools: tools.length,
         toolCalls,
         ...(tools.length > 0 ? { toolMode: required ? 'Required' : 'Auto' } : {}),
+        ...(ranEffort !== undefined ? { effort: ranEffort } : {}),
+        ...(effort !== undefined && effort === defaultEffort ? { effortDefault: true } : {}),
+        ...(usage ? { inputTokens: usage.inputTokens, cachedTokens: usage.cachedTokens } : {}),
+        ...(usage?.firstCall
+          ? {
+              firstCallInputTokens: usage.firstCall.inputTokens,
+              firstCallCachedTokens: usage.firstCall.cachedTokens,
+            }
+          : {}),
         ...(tier !== undefined ? { contextTier: tier } : {}),
+        ...(typeof initiator === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(initiator)
+          ? { initiator }
+          : {}),
         droppedMessages: trim?.dropped ?? 0,
         ...(trim?.overTier ? { overTier: true } : {}),
         ...(output !== undefined
           ? { markers: Object.fromEntries(markers.map((m) => [m, output!.includes(m)])) }
+          : {}),
+        ...(calledTools.length > 0 ? { calledTools: [...calledTools] } : {}),
+        ...(promptWords.length > 0
+          ? {
+              promptMarkers: Object.fromEntries(
+                promptWords.map((w) => [w, system.includes(w) || prompt.includes(w)]),
+              ),
+            }
           : {}),
       };
       output = undefined;
       this.history.push(record);
       if (this.history.length > 200) this.history.shift();
       this.stats.record(record.modelId, outcome, record.ms);
-      const { markers: _markers, ...meta } = record;
-      this.deps.log.info('chat', meta);
+      const {
+        markers: _markers,
+        promptMarkers: _promptMarkers,
+        calledTools: called,
+        ...meta
+      } = record;
+      // The log takes flat values: the tool names as one comma-separated field.
+      this.deps.log.info('chat', called ? { ...meta, calledTools: called.join(',') } : meta);
     };
     if (tools.length > 0) {
       // Context accounting (T13b): a prompt that cannot fit fails before any CLI call.
@@ -880,11 +1121,20 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
       }
     }
     this.active++;
+    // No await since the turns were filtered: a change of the exclusions from here on stops it.
+    this.running.add(controller);
     this.latestParts = 0;
     try {
       if (token.isCancellationRequested) {
         finish('cancelled');
         return;
+      }
+      // Every CLI request, before the backend is asked (WIN5C-009): the raw offered tools, also
+      // where tool calling leaves them out.
+      const forbidden = forbiddenOfferedTools((options.tools ?? []).map((tool) => tool.name));
+      if (forbidden.length > 0) {
+        this.forbiddenRefusals++;
+        throw new Error(`the test forbids an offered tool (${forbidden.join(', ')})`);
       }
       const budget =
         process.env.MAGIPILOT_TEST === '1'
@@ -897,8 +1147,13 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
       if (tools.length > 0) {
         // Tool mode (T2–T4, T7): one structured answer; the provider only reports the calls, and
         // Copilot Chat runs them (rules 2, 3).
-        if (!isStructuredChatBackend(backend)) throw new Error('tool calling is not supported');
-        const answer = await backend.runStructured(prompt, { system, signal: controller.signal });
+        if (!isStructuredChatBackend(backend) || !promptParts) {
+          throw new Error('tool calling is not supported');
+        }
+        const answer = await withTestRequest(testRequest, () =>
+          backend.runStructured(promptParts, { system, signal: controller.signal }),
+        );
+        usage = answer.usage;
         if (token.isCancellationRequested) {
           finish('cancelled');
           return;
@@ -913,22 +1168,36 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
         for (const call of calls) {
           parts++;
           toolCalls++;
+          if (calledTools.length < 20 && /^[A-Za-z0-9_.-]{1,64}$/.test(call.name)) {
+            calledTools.push(call.name);
+          }
           progress.report(new vscode.LanguageModelToolCallPart(newCallId(), call.name, call.input));
         }
         this.latestParts = parts;
         finish('complete');
         return;
       }
-      for await (const chunk of backend.run(prompt, { system, signal: controller.signal })) {
-        if (token.isCancellationRequested) break;
-        outputChars += chunk.length;
-        parts++;
-        this.latestParts = parts;
-        if (output !== undefined) output += chunk;
-        progress.report(new vscode.LanguageModelTextPart(chunk));
-      }
+      // The whole stream runs inside the test request: the CLI starts on its first read.
+      await withTestRequest(testRequest, async () => {
+        for await (const chunk of backend.run(prompt, { system, signal: controller.signal })) {
+          if (token.isCancellationRequested) break;
+          outputChars += chunk.length;
+          parts++;
+          this.latestParts = parts;
+          if (output !== undefined) output += chunk;
+          progress.report(new vscode.LanguageModelTextPart(chunk));
+        }
+      });
       finish(token.isCancellationRequested ? 'cancelled' : 'complete');
     } catch (err) {
+      if (this.stoppedByExclusions.has(controller) && !token.isCancellationRequested) {
+        finish('error');
+        this.deps.log.warn('chat exclusions changed', { backend: parsed.backend });
+        throw new Error(
+          'Magipilot: the exclusion settings changed while the request ran; send the message again',
+          { cause: err },
+        );
+      }
       if (token.isCancellationRequested || isAbort(err)) {
         finish('cancelled');
         return;
@@ -959,6 +1228,7 @@ export class ChatProvider implements vscode.LanguageModelChatProvider, vscode.Di
       });
     } finally {
       this.active--;
+      this.running.delete(controller);
       subscription.dispose();
     }
   }

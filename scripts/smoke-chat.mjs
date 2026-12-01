@@ -1,6 +1,7 @@
 // npm run smoke:chat (P8/P9, docs/plans/phase-2.md) — REAL Claude CLI (haiku) and Codex CLI
 // (gpt-6-luna) through Copilot Chat in VS Code stable, isolated profile, no GitHub session.
 // About 15–25 real CLI calls. Runs test/smoke-chat/index.ts; results in .bench/smoke-chat.json.
+import './lib/refuseWindowsSmoke.mjs'; // first: refuses Windows before anything else runs (I8)
 import { execFileSync } from 'node:child_process';
 import {
   cpSync,
@@ -62,6 +63,10 @@ function prepare() {
         'telemetry.telemetryLevel': 'off',
         'update.mode': 'none',
         'extensions.autoUpdate': false,
+        // VS Code 1.146 opens new chats in Copilot's own harness by default, and that harness drops
+        // the models of other extensions. These runs need the local harness.
+        'chat.defaultToCopilotHarness': false,
+        'chat.editor.preferCopilotHarness': false,
         'magipilot.chat.claude.models': ['haiku'],
         'magipilot.chat.codex.models': ['gpt-6-luna'],
       },

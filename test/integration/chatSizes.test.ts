@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import type { TestApi } from '../../src/extension';
+import { fakeCliCommand } from '../../scripts/lib/fakeCli.mjs';
 
-const FAKE = resolve(__dirname, '../../../test/fixtures/fake-cli/fake-cli.mjs');
+// The .mjs on POSIX, out/test/fake-cli/fake-cli.exe on win32 (docs/plans/phase-5-windows.md T2).
+const FAKE = fakeCliCommand(resolve(__dirname, '../../..'));
 
 interface FakeEntry {
   args: string[];
@@ -152,12 +154,24 @@ describe('Magipilot chat context sizes (fake CLI)', () => {
         'computer_use',
         '--disable',
         'memories',
+        // phase-6-codex-isolation.md C1: Codex without its own tools changed the arguments on
+        // purpose; the prompt (stdin) below is unchanged.
+        '--disable',
+        'sleep_tool',
+        '--disable',
+        'goals',
         '-c',
         'skills.include_instructions=false',
         '-c',
         'include_permissions_instructions=false',
         '-c',
         'include_collaboration_mode_instructions=false',
+        '-c',
+        'web_search="disabled"',
+        '-c',
+        'tools.experimental_request_user_input.enabled=false',
+        '-c',
+        '<tmp>',
         '-o',
         '<tmp>',
         '-',
@@ -256,7 +270,7 @@ describe('Magipilot chat context sizes (fake CLI)', () => {
     );
   });
 
-  it('keeps a tool call with its result when tool calling is on (S3, S4)', async () => {
+  it('keeps a tool call with its result when tool calling is on (S3, S4)', async function () {
     await config().update('chat.toolCalling', true, vscode.ConfigurationTarget.Global);
     try {
       const tools = [

@@ -1,8 +1,12 @@
 // The file system behind import signatures (docs/plans/phase-3-context.md C5): Node's file
-// system for `file` paths, and the open editors' text, unsaved edits included.
+// system for `file` paths, and the open editors' text, unsaved edits included. The link walk's
+// two calls, the typed listing and `readlink`, are the production adapters of `nodeLinkFs.ts`
+// (docs/plans/phase-5-windows.md P13, round 9), so the real-disk tests run the same Node calls.
 import { promises as fs } from 'node:fs';
 import * as vscode from 'vscode';
 import type { FileState, ImportFs, OpenDocument } from '../../core/context/importContext';
+import { resolveOnCurrentDrive, type ListEntry } from '../../core/context/networkLinks';
+import { NODE_FOLDER_FS } from '../../core/context/nodeLinkFs';
 
 // Paths compare case-insensitively where the default file system does (as magipilot.exclude).
 const foldCase = process.platform === 'darwin' || process.platform === 'win32';
@@ -33,6 +37,20 @@ export class NodeImportFs implements ImportFs {
   async readFile(path: string): Promise<string> {
     await this.pause();
     return fs.readFile(path, 'utf8');
+  }
+
+  async entries(path: string): Promise<readonly ListEntry[]> {
+    await this.pause();
+    return NODE_FOLDER_FS.entries(path);
+  }
+
+  async readlink(path: string): Promise<string> {
+    await this.pause();
+    return NODE_FOLDER_FS.readlink(path);
+  }
+
+  resolveRootRelative(path: string): string {
+    return resolveOnCurrentDrive(path);
   }
 
   openDocument(path: string): OpenDocument | undefined {

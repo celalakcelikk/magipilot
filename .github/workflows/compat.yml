@@ -1,0 +1,84 @@
+name: Copilot Chat compat
+
+# Daily: the newest VS Code stable and Insiders builds, with the Copilot Chat they ship. The build
+# is resolved once; the integration tests and the live check then launch that exact executable.
+# The live check needs a GitHub session, which a runner does not have, so it normally ends
+# INCONCLUSIVE here; the stable job then fails while a new VS Code minor, Copilot Chat or source
+# change still waits for a live check with a session (npm run compat:copilot, see CONTRIBUTING.md).
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      vscode:
+        description: 'VS Code build: stable, insiders, x.y.z, or an Insiders commit'
+        required: false
+        default: stable
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compat:
+    # Only the public repository runs this; a private copy spends no minutes.
+    if: github.repository == 'celalakcelikk/magipilot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Insiders only warns: it never fails the run. A dispatch of an Insiders commit is caught by
+    # the channel that the build step resolved (the steps below).
+    continue-on-error: ${{ matrix.vscode == 'insiders' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        vscode: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('[{0}]', toJSON(inputs.vscode))) || fromJSON('["stable", "insiders"]') }}
+    env:
+      VSCODE: ${{ matrix.vscode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Resolve the build once (VS Code and Copilot Chat versions)
+        id: build
+        run: node scripts/compat-version.mjs --vscode "$VSCODE"
+      - name: Integration tests on that build (fake CLI)
+        id: integration
+        continue-on-error: ${{ steps.build.outputs.channel == 'insiders' }}
+        env:
+          MAGIPILOT_VSCODE_PATH: ${{ steps.build.outputs.exe }}
+          MAGIPILOT_EXPECT_COMMIT: ${{ steps.build.outputs.commit }}
+        run: xvfb-run -a npm run test:integration
+      - name: Live check on that build (fake CLI; needs a GitHub session)
+        id: live
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: ${{ steps.build.outputs.channel == 'insiders' }}
+        env:
+          EXE: ${{ steps.build.outputs.exe }}
+          COMMIT: ${{ steps.build.outputs.commit }}
+          CHANNEL: ${{ steps.build.outputs.channel }}
+        run: |
+          status=0
+          xvfb-run -a npm run compat:copilot -- --vscode-path "$EXE" --expect-commit "$COMMIT" --channel "$CHANNEL" --requested "$VSCODE" --ci || status=$?
+          verdict=$(node -p "require('./.bench/compat-copilot.json').verdict" 2>/dev/null || echo none)
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          exit "$status"
+      - name: Remind when a change has not been live-checked
+        if: ${{ !cancelled() && matrix.vscode == 'stable' && steps.build.outcome == 'success' && steps.live.outputs.verdict != 'PASS' }}
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+          COPILOT_CHAT: ${{ steps.build.outputs.copilotChat }}
+          SRC_HASH: ${{ steps.build.outputs.srcHash }}
+        run: node scripts/compat-version.mjs --check-pending --requested "$VSCODE" --vscode-version "$VERSION" --copilot-chat "$COPILOT_CHAT" --src-hash "$SRC_HASH"
+      - name: Insiders warning
+        if: ${{ !cancelled() && (matrix.vscode == 'insiders' || steps.build.outputs.channel == 'insiders') && (steps.build.outcome == 'failure' || steps.integration.outcome == 'failure' || steps.live.outcome == 'failure') }}
+        run: |
+          echo "::warning::Copilot Chat compat on VS Code Insiders failed; see the integration and live-check steps"
+          echo "Insiders: the integration tests or the live check failed (warning only)" >> "$GITHUB_STEP_SUMMARY"

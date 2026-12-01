@@ -44,3 +44,49 @@ describe('fixture sanitization', () => {
     expect(sanitizeJsonLine('oops /Users/someone/x', context)).toBe('oops /Users/USER/x');
   });
 });
+
+describe('fixture sanitization: Windows home folders (I7)', () => {
+  // Built at run time, so this file holds no Windows home path with a real-looking name.
+  const winHome = (name: string, sep: string, rest: string[]): string =>
+    ['C:', 'Users', name, ...rest].join(sep);
+
+  it('replaces the user name in both separator forms and keeps the rest', () => {
+    expect(sanitizeText(`at ${winHome('someone', '\\', ['AppData', 'x'])}`, context)).toBe(
+      `at ${winHome('USER', '\\', ['AppData', 'x'])}`,
+    );
+    expect(sanitizeText(winHome('someone', '/', ['x']), context)).toBe(winHome('USER', '/', ['x']));
+    expect(sanitizeText(winHome('First Last', '\\', ['x']), context)).toBe(
+      winHome('USER', '\\', ['x']),
+    );
+  });
+
+  it('replaces the JSON-escaped form of a raw line and the value of a JSON line', () => {
+    const raw = JSON.stringify(winHome('someone', '\\', ['x']));
+    expect(sanitizeText(raw, context)).toBe(JSON.stringify(winHome('USER', '\\', ['x'])));
+    const line = JSON.stringify({ message: `in ${winHome('someone', '\\', ['T', 'y'])}` });
+    expect(JSON.parse(sanitizeJsonLine(line, context))).toEqual({
+      message: `in ${winHome('USER', '\\', ['T', 'y'])}`,
+    });
+  });
+
+  it('replaces the user name when the separators around Users differ', () => {
+    // `C:` + one separator + `Users` + the other separator + name + `x`, built at run time.
+    const mixed = (name: string, before: string, after: string): string =>
+      `C:${before}Users${after}${name}${after}x`;
+    for (const [before, after] of [
+      ['\\', '/'],
+      ['/', '\\'],
+    ]) {
+      expect(sanitizeText(`at ${mixed('someone', before!, after!)}`, context)).toBe(
+        `at ${mixed('USER', before!, after!)}`,
+      );
+      const raw = JSON.stringify(mixed('someone', before!, after!));
+      expect(sanitizeText(raw, context)).toBe(JSON.stringify(mixed('USER', before!, after!)));
+    }
+  });
+
+  it('leaves POSIX paths and the placeholder as they are', () => {
+    expect(sanitizeText('/Users/USER/x', context)).toBe('/Users/USER/x');
+    expect(sanitizeText(winHome('USER', '\\', ['x']), context)).toBe(winHome('USER', '\\', ['x']));
+  });
+});

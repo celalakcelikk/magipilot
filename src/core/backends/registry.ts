@@ -1,8 +1,9 @@
 // Builds and caches backends from injected settings (docs/plans/phase-1.md §4.2,
-// docs/plans/phase-1-local.md). vscode-free. Gates: CLI backends are refused in untrusted
-// workspaces (PLAN §9) and on Windows (D12); the local HTTP backends are allowed everywhere (C2).
+// docs/plans/phase-1-local.md). vscode-free. Gate: CLI backends are refused in untrusted
+// workspaces (PLAN §9); the local HTTP backends are allowed everywhere (C2). The Windows refusal of
+// phase-1 D12 was removed in the opening commit of docs/plans/phase-5-windows.md (G3).
 import type { Effort } from '../process/cliArgs';
-import { WINDOWS_UNSUPPORTED, type ProcessRegistry } from '../process/runner';
+import type { ProcessRegistry } from '../process/runner';
 import { buildFimPrompt, type CustomFimTemplate, type FimFamily } from '../prompt/fimTemplates';
 import { ClaudeCliBackend } from './claudeCli';
 import { CodexCliBackend } from './codexCli';
@@ -88,7 +89,6 @@ export class BackendRegistry {
 
   resolve(id: BackendId): Resolution {
     if (CLI_BACKENDS.has(id)) {
-      if (this.env.platform === 'win32') return { id, error: WINDOWS_UNSUPPORTED };
       if (!this.env.isTrusted()) return { id, error: UNTRUSTED_REFUSAL };
     }
     const existing = this.backends.get(id);

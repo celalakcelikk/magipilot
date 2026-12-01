@@ -1,7 +1,8 @@
 // Chat models reported by the CLIs themselves (docs/plans/phase-4-models.md). vscode-free.
 //
-// Only the fields named in M2 are read, and the name prefix of a Claude model's `description`
-// (phase-4-picker.md U7). Claude's `initialize` answer also holds the account, the
+// Only the fields named in M2 are read, and a model's `description`: its name prefix for Claude's
+// name (phase-4-picker.md U7), the rest as the model card's one line (phase-6-model-card.md C1).
+// Claude's `initialize` answer also holds the account, the
 // commands and more, and Codex's catalog holds each model's base instructions: none of that
 // leaves the parsers, and nothing raw is logged or stored.
 import { isModelId, windowOf } from './models';
@@ -17,6 +18,8 @@ export interface DiscoveredModel {
   id: string;
   /** The CLI's own name for it (`Sonnet 5.5`, `GPT-6-Luna`). */
   displayName: string;
+  /** The CLI's one-line description of it, for the model card (phase-6-model-card.md C1). */
+  description?: string;
   /** The effort levels the model takes (phase-4-effort.md E1, E4). */
   efforts?: EffortLevel[];
   /** The level the CLI uses by default (Codex reports it; Claude does not). */
@@ -38,6 +41,17 @@ const KNOWN_EFFORTS: Record<DiscoveryCli, ReadonlySet<string>> = {
   codex: new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
 };
 const MAX_DESCRIPTION = 200;
+
+/**
+ * A description as shown (C1): control characters and runs of whitespace become one space, the
+ * ends are trimmed, and at most 200 characters are kept; an empty text is none.
+ */
+export function descriptionText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  // eslint-disable-next-line no-control-regex
+  const text = value.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  return text === '' ? undefined : text.slice(0, MAX_DESCRIPTION).trim();
+}
 
 function effortsOf(
   cli: DiscoveryCli,
@@ -69,8 +83,10 @@ function modelOf(
   defaultEffort: unknown,
   contextWindow: number | undefined,
   maxContextWindow?: number,
+  description?: string,
 ): DiscoveredModel {
   const model: DiscoveredModel = { id, displayName };
+  if (description !== undefined) model.description = description;
   if (efforts) model.efforts = efforts;
   if (typeof defaultEffort === 'string' && efforts?.some((level) => level.id === defaultEffort)) {
     model.defaultEffort = defaultEffort;
@@ -111,6 +127,19 @@ export function versionedName(displayName: string, description: unknown): string
 }
 
 /**
+ * Claude's description for the card (C1): the CLI's `description`, less a leading `<name> · `
+ * when `<name>` is the model's name as `versionedName` gives it ("Opus 5.5 · Best for everyday,
+ * complex tasks" with the privacy variable); otherwise all of it.
+ */
+export function claudeDescription(displayName: string, description: unknown): string | undefined {
+  if (typeof description !== 'string') return undefined;
+  const at = description.indexOf(' · ');
+  const prefixed =
+    at > 0 && description.slice(0, at).trim() === versionedName(displayName, description);
+  return descriptionText(prefixed ? description.slice(at + ' · '.length) : description);
+}
+
+/**
  * The models of a Claude `control_response` to `initialize` (M1, M2): every `models` entry except
  * `default` (the same model as `opus`), by `value`. Undefined when `line` is not that answer; an
  * empty list when it is, without usable models.
@@ -139,8 +168,19 @@ export function claudeModelsFromLine(line: string): DiscoveredModel[] | undefine
       (level) => level,
       () => undefined,
     );
-    const name = versionedName(displayNameOf(entry.displayName, id), entry.description);
-    result.push(modelOf(id, name, efforts, undefined, undefined));
+    const shown = displayNameOf(entry.displayName, id);
+    const name = versionedName(shown, entry.description);
+    result.push(
+      modelOf(
+        id,
+        name,
+        efforts,
+        undefined,
+        undefined,
+        undefined,
+        claudeDescription(shown, entry.description),
+      ),
+    );
   }
   return result;
 }
@@ -181,6 +221,7 @@ export function codexModelsFromCatalog(text: string): DiscoveredModel[] | undefi
       entry.default_reasoning_level,
       windowOf(entry.context_window),
       windowOf(entry.max_context_window),
+      descriptionText(entry.description),
     );
     listed.push({ model, priority, at });
   });
@@ -233,6 +274,7 @@ export function sanitizeStored(value: unknown, cli: DiscoveryCli): DiscoveredMod
         entry.defaultEffort,
         windowOf(entry.contextWindow),
         windowOf(entry.maxContextWindow),
+        descriptionText(entry.description),
       ),
     );
   }
@@ -261,14 +303,24 @@ export interface ModelDiscoveryDeps {
   probe(cli: DiscoveryCli, path: string): Promise<DiscoveredModel[] | DiscoveryFailure>;
   /** The last good list per CLI and path, kept across sessions (ids and display names only). */
   store?: DiscoveryStore;
-  /** A fresh list differs from the one used before: the picker should ask again. */
-  onChange(): void;
+  /**
+   * A fresh list differs from the one used before: the picker should ask again. `relevant` is
+   * false when only descriptions changed, which cannot affect a request being prepared
+   * (phase-6-model-card.md C5, plan review P6-R001).
+   */
+  onChange(relevant: boolean): void;
   /**
    * What of the settings a probe runs under shapes the CLI's answer: for Claude, its privacy
    * setting (three models instead of twelve). Read right before each probe; when it differs from
    * the one the last list was taken under, a shorter answer is taken at once (P4DF-006).
    */
   environment?(cli: DiscoveryCli): string;
+  /**
+   * `magipilot.chat.enabled` (phase-6-chat-switch.md D3a): read right before a probe would start;
+   * false starts none, logs nothing and leaves no entry, so the next read after turning the models
+   * on probes afresh. Absent = on.
+   */
+  enabled?(): boolean;
   log(event: {
     cli: DiscoveryCli;
     models?: number;
@@ -344,12 +396,25 @@ export class ModelDiscovery {
       const older = this.running.get(key);
       if (older) {
         if (last) {
-          void older.then(() => this.models(cli, path));
+          // The retry belongs to the settings it was queued under: after an `invalidate()` (a
+          // settings change, the chat models turned off) the next read queues its own
+          // (phase-6-chat-switch.md D3a, plan review P6-CS-001).
+          const queuedUnder = this.generation;
+          void older.then(() =>
+            queuedUnder === this.generation ? this.models(cli, path) : undefined,
+          );
           return last;
         }
+        const waitedUnder = this.generation;
         await older;
+        // Settings changed while this read waited: it is obsolete, and the next read starts its
+        // own probe under the new settings (inspection P6-CS-I001).
+        if (waitedUnder !== this.generation) return this.lastGood(key);
         continue;
       }
+      // Right before the probe starts its CLI (synchronously, in `probe()`): with the chat models
+      // off, none starts (D3a).
+      if (this.deps.enabled?.() === false) return last;
       const generation = this.generation;
       const pending = this.probe(cli, path, key, generation);
       this.running.set(key, pending);
@@ -415,7 +480,7 @@ export class ModelDiscovery {
     this.lists.set(key, result);
     this.deps.store?.set(key, result);
     this.entries.set(key, { at: this.now(), ttl: DISCOVERY_TTL_MS, generation });
-    if (!sameModels(before, result)) this.deps.onChange();
+    if (!sameModels(before, result)) this.deps.onChange(!sameModels(before, result, false));
   }
 
   /** Forgets everything of this session (tests; the store is cleared by its owner). */
@@ -438,11 +503,15 @@ export class ModelDiscovery {
   }
 }
 
-/** Every kept field of a model, in a fixed order (E7: a change of any of them counts). */
-function fingerprint(model: DiscoveredModel): string {
+/**
+ * Every kept field of a model, in a fixed order (E7: a change of any of them counts); without the
+ * description when `withDescription` is false (C5).
+ */
+function fingerprint(model: DiscoveredModel, withDescription = true): string {
   return JSON.stringify([
     model.id,
     model.displayName,
+    withDescription ? (model.description ?? '') : '',
     (model.efforts ?? []).map((level) => [level.id, level.description ?? '']),
     model.defaultEffort ?? '',
     model.contextWindow ?? 0,
@@ -453,10 +522,13 @@ function fingerprint(model: DiscoveredModel): string {
 function sameModels(
   a: readonly DiscoveredModel[] | undefined,
   b: readonly DiscoveredModel[],
+  withDescription = true,
 ): boolean {
   return (
     a !== undefined &&
     a.length === b.length &&
-    a.every((model, i) => fingerprint(model) === fingerprint(b[i]!))
+    a.every(
+      (model, i) => fingerprint(model, withDescription) === fingerprint(b[i]!, withDescription),
+    )
   );
 }

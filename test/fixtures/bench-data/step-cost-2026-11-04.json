@@ -1,0 +1,1253 @@
+{
+  "generatedAt": "2026-11-04",
+  "plan": "docs/plans/phase-6-step-cost.md",
+  "versions": {
+    "claudeCode": "2.1.318",
+    "codexCli": "0.164.0"
+  },
+  "models": {
+    "claude": "haiku",
+    "codex": "gpt-6-luna, effort low"
+  },
+  "note": "One fixed three-step transcript, with synthetic text sized to Copilot Chat's request. 72k: 47 tools, 57 711 catalogue and 10 842 system characters, as measured on a clean profile. 225k: 128 tools, 150 000 catalogue and 74 000 system characters; only the sum matches the owner's real run (225 056 prompt characters, 128 tools). `create` and `read` are cache creation and cache read input tokens.",
+  "claude": {
+    "today-72k": [
+      {
+        "step": 1,
+        "wallMs": 5183,
+        "ttftMs": 954,
+        "input": 4,
+        "create": 24729,
+        "read": 25964,
+        "output": 511,
+        "apiTurns": 2
+      },
+      {
+        "step": 2,
+        "wallMs": 4519,
+        "ttftMs": 875,
+        "input": 2,
+        "create": 25440,
+        "read": 736,
+        "output": 568,
+        "apiTurns": 1
+      },
+      {
+        "step": 3,
+        "wallMs": 3979,
+        "ttftMs": 1026,
+        "input": 2,
+        "create": 26388,
+        "read": 736,
+        "output": 418,
+        "apiTurns": 1
+      }
+    ],
+    "file-72k": [
+      {
+        "step": 1,
+        "wallMs": 3565,
+        "ttftMs": 866,
+        "input": 2,
+        "create": 24664,
+        "read": 548,
+        "output": 372,
+        "apiTurns": 1
+      },
+      {
+        "step": 2,
+        "wallMs": 3877,
+        "ttftMs": 834,
+        "input": 2,
+        "create": 1751,
+        "read": 24444,
+        "output": 426,
+        "apiTurns": 1
+      },
+      {
+        "step": 3,
+        "wallMs": 3692,
+        "ttftMs": 969,
+        "input": 2,
+        "create": 2723,
+        "read": 24444,
+        "output": 427,
+        "apiTurns": 1
+      }
+    ],
+    "file-225k": [
+      {
+        "step": 1,
+        "wallMs": 3477,
+        "ttftMs": 945,
+        "firstMessageMs": 2294,
+        "lastDeltaMs": 2728,
+        "input": 2,
+        "create": 75303,
+        "read": 548,
+        "output": 310,
+        "apiTurns": 1
+      },
+      {
+        "step": 2,
+        "wallMs": 3504,
+        "ttftMs": 849,
+        "firstMessageMs": 2195,
+        "lastDeltaMs": 2759,
+        "input": 2,
+        "create": 1746,
+        "read": 75097,
+        "output": 410,
+        "apiTurns": 1
+      },
+      {
+        "step": 3,
+        "wallMs": 3454,
+        "ttftMs": 780,
+        "firstMessageMs": 1878,
+        "lastDeltaMs": 2627,
+        "input": 2,
+        "create": 2705,
+        "read": 75097,
+        "output": 315,
+        "apiTurns": 1
+      }
+    ],
+    "one-process-72k": [
+      {
+        "step": 1,
+        "wallMs": 4091,
+        "input": 4,
+        "create": 1005,
+        "read": 49656,
+        "output": 482
+      },
+      {
+        "step": 2,
+        "wallMs": 4485,
+        "input": 2,
+        "create": 1247,
+        "read": 25449,
+        "output": 643
+      },
+      {
+        "step": 3,
+        "wallMs": 2053,
+        "input": 2,
+        "create": 1519,
+        "read": 26696,
+        "output": 316
+      }
+    ]
+  },
+  "codex": {
+    "today-72k": [
+      {
+        "step": 1,
+        "wallMs": 6179,
+        "input": 24994,
+        "cached": 0,
+        "output": 52
+      },
+      {
+        "step": 2,
+        "wallMs": 4637,
+        "input": 25908,
+        "cached": 0,
+        "output": 35
+      },
+      {
+        "step": 3,
+        "wallMs": 5267,
+        "input": 26785,
+        "cached": 0,
+        "output": 73
+      }
+    ],
+    "stable-tag-72k": [
+      {
+        "step": 1,
+        "wallMs": 4790,
+        "input": 24990,
+        "cached": 10112,
+        "output": 52
+      },
+      {
+        "step": 2,
+        "wallMs": 4990,
+        "input": 25912,
+        "cached": 0,
+        "output": 66
+      },
+      {
+        "step": 3,
+        "wallMs": 6199,
+        "input": 26807,
+        "cached": 0,
+        "output": 62
+      }
+    ]
+  },
+  "g1": {
+    "before-reminder": {
+      "summary": {
+        "samples": 3,
+        "step2FirstCallCachedShare": 0.9834038241963238,
+        "step1Ok": 2,
+        "step2Ok": 3,
+        "noToolOk": 3,
+        "askOk": 0,
+        "p50": {
+          "step1": {
+            "wallMs": 4795,
+            "inputTokens": 123989,
+            "outputTokens": 457
+          },
+          "step2": {
+            "wallMs": 2755,
+            "inputTokens": 62164,
+            "outputTokens": 194
+          },
+          "noTool": {
+            "wallMs": 2363,
+            "inputTokens": 61920,
+            "outputTokens": 96
+          },
+          "ask": {}
+        },
+        "promptChars": {
+          "step1": 207903,
+          "step2": 208358,
+          "noTool": 207836
+        }
+      },
+      "rows": [
+        {
+          "backend": "claude",
+          "sample": 0,
+          "step1": {
+            "ok": true,
+            "wallMs": 5275,
+            "inputTokens": 123983,
+            "cachedTokens": 62480,
+            "firstCall": {
+              "inputTokens": 61934,
+              "cachedTokens": 548
+            },
+            "outputTokens": 514,
+            "promptChars": 207903,
+            "calls": [
+              "read_file"
+            ],
+            "readsFile": true,
+            "message": "I haven't read src/math.ts yet, so I can't name its exported function. I'm requesting the file now, and I'll reply in one sentence once the contents come back."
+          },
+          "step2": {
+            "ok": true,
+            "wallMs": 2755,
+            "inputTokens": 62151,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62151,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 194,
+            "promptChars": 208358,
+            "calls": [],
+            "readsFile": false,
+            "message": "`src/math.ts` exports the function `add(a: number, b: number): number`, which returns the sum of its two arguments.",
+            "namesAdd": true
+          },
+          "noTool": {
+            "ok": true,
+            "wallMs": 2251,
+            "inputTokens": 61916,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 61916,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 97,
+            "promptChars": 207836,
+            "calls": [],
+            "readsFile": false,
+            "message": "HTTP stands for Hypertext Transfer Protocol.",
+            "answersHttp": true
+          }
+        },
+        {
+          "backend": "claude",
+          "sample": 1,
+          "step1": {
+            "ok": true,
+            "wallMs": 4795,
+            "inputTokens": 123989,
+            "cachedTokens": 123086,
+            "firstCall": {
+              "inputTokens": 61937,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 457,
+            "promptChars": 207903,
+            "calls": [
+              "read_file"
+            ],
+            "readsFile": true,
+            "message": "I tried to read src/math.ts, but the editor reported that the read_file tool is unavailable. I'm retrying the read now. Once I have the file contents, I'll reply in one sentence naming the function it exports."
+          },
+          "step2": {
+            "ok": true,
+            "wallMs": 3147,
+            "inputTokens": 62164,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62164,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 196,
+            "promptChars": 208358,
+            "calls": [],
+            "readsFile": false,
+            "message": "`src/math.ts` exports the function `add(a: number, b: number): number`, which returns the sum of its two arguments.",
+            "namesAdd": true
+          },
+          "noTool": {
+            "ok": true,
+            "wallMs": 2363,
+            "inputTokens": 61920,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 61920,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 96,
+            "promptChars": 207836,
+            "calls": [],
+            "readsFile": false,
+            "message": "HTTP stands for HyperText Transfer Protocol.",
+            "answersHttp": true
+          }
+        },
+        {
+          "backend": "claude",
+          "sample": 2,
+          "step1": {
+            "ok": true,
+            "wallMs": 4616,
+            "inputTokens": 124001,
+            "cachedTokens": 123092,
+            "firstCall": {
+              "inputTokens": 61943,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 383,
+            "promptChars": 207903,
+            "calls": [],
+            "readsFile": false,
+            "message": "I couldn't read `src/math.ts`. My attempt to call `read_file` returned \"No such tool available,\" so I can't tell you which function the file exports. If you paste the file's contents here, or make the file reader available, I'll give you the one-sentence answer."
+          },
+          "step2": {
+            "ok": true,
+            "wallMs": 2705,
+            "inputTokens": 62183,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62183,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 179,
+            "promptChars": 208358,
+            "calls": [],
+            "readsFile": false,
+            "message": "The file src/math.ts exports the function `add`.",
+            "namesAdd": true
+          },
+          "noTool": {
+            "ok": true,
+            "wallMs": 2504,
+            "inputTokens": 61926,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 61926,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 96,
+            "promptChars": 207836,
+            "calls": [],
+            "readsFile": false,
+            "message": "HTTP stands for HyperText Transfer Protocol.",
+            "answersHttp": true
+          }
+        }
+      ]
+    },
+    "with-reminder": {
+      "summary": {
+        "samples": 3,
+        "step2FirstCallCachedShare": 0.9824085081772322,
+        "step1Ok": 3,
+        "step2Ok": 3,
+        "noToolOk": 3,
+        "askOk": 0,
+        "p50": {
+          "step1": {
+            "wallMs": 3061,
+            "inputTokens": 62002,
+            "outputTokens": 236
+          },
+          "step2": {
+            "wallMs": 2918,
+            "inputTokens": 62230,
+            "outputTokens": 205
+          },
+          "noTool": {
+            "wallMs": 2352,
+            "inputTokens": 61986,
+            "outputTokens": 97
+          },
+          "ask": {}
+        },
+        "promptChars": {
+          "step1": 207903,
+          "step2": 208358,
+          "noTool": 207836
+        }
+      },
+      "rows": [
+        {
+          "backend": "claude",
+          "sample": 0,
+          "step1": {
+            "ok": true,
+            "wallMs": 3061,
+            "apiCalls": 1,
+            "inputTokens": 62000,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62000,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 236,
+            "promptChars": 207903,
+            "calls": [
+              "read_file"
+            ],
+            "readsFile": true,
+            "message": "Reading src/math.ts now so I can name the function it exports."
+          },
+          "step2": {
+            "ok": true,
+            "wallMs": 2767,
+            "apiCalls": 1,
+            "inputTokens": 62223,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62223,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 219,
+            "promptChars": 208358,
+            "calls": [],
+            "readsFile": false,
+            "message": "The file src/math.ts exports the function `add(a: number, b: number): number`, which returns the sum of its two arguments.",
+            "namesAdd": true
+          },
+          "noTool": {
+            "ok": true,
+            "wallMs": 2390,
+            "apiCalls": 1,
+            "inputTokens": 61983,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 61983,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 97,
+            "promptChars": 207836,
+            "calls": [],
+            "readsFile": false,
+            "message": "HTTP stands for Hypertext Transfer Protocol.",
+            "answersHttp": true
+          }
+        },
+        {
+          "backend": "claude",
+          "sample": 1,
+          "step1": {
+            "ok": true,
+            "wallMs": 3299,
+            "apiCalls": 1,
+            "inputTokens": 62002,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62002,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 294,
+            "promptChars": 207903,
+            "calls": [
+              "read_file"
+            ],
+            "readsFile": true,
+            "message": "I'll read src/math.ts now and then name the exported function in one sentence."
+          },
+          "step2": {
+            "ok": true,
+            "wallMs": 2947,
+            "apiCalls": 1,
+            "inputTokens": 62230,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62230,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 180,
+            "promptChars": 208358,
+            "calls": [],
+            "readsFile": false,
+            "message": "The file `src/math.ts` exports the function `add`.",
+            "namesAdd": true
+          },
+          "noTool": {
+            "ok": true,
+            "wallMs": 2352,
+            "apiCalls": 1,
+            "inputTokens": 61986,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 61986,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 96,
+            "promptChars": 207836,
+            "calls": [],
+            "readsFile": false,
+            "message": "HTTP stands for HyperText Transfer Protocol.",
+            "answersHttp": true
+          }
+        },
+        {
+          "backend": "claude",
+          "sample": 2,
+          "step1": {
+            "ok": true,
+            "wallMs": 2822,
+            "apiCalls": 1,
+            "inputTokens": 62009,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62009,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 235,
+            "promptChars": 207903,
+            "calls": [
+              "read_file"
+            ],
+            "readsFile": true,
+            "message": "Reading src/math.ts so I can name the function it exports."
+          },
+          "step2": {
+            "ok": true,
+            "wallMs": 2918,
+            "apiCalls": 1,
+            "inputTokens": 62246,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 62246,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 205,
+            "promptChars": 208358,
+            "calls": [],
+            "readsFile": false,
+            "message": "The file `src/math.ts` exports the function `add(a: number, b: number): number`, which returns the sum of its two arguments.",
+            "namesAdd": true
+          },
+          "noTool": {
+            "ok": true,
+            "wallMs": 2335,
+            "apiCalls": 1,
+            "inputTokens": 61993,
+            "cachedTokens": 61151,
+            "firstCall": {
+              "inputTokens": 61993,
+              "cachedTokens": 61151
+            },
+            "outputTokens": 97,
+            "promptChars": 207836,
+            "calls": [],
+            "readsFile": false,
+            "message": "HTTP stands for Hypertext Transfer Protocol.",
+            "answersHttp": true
+          }
+        }
+      ]
+    }
+  },
+  "g2": {
+    "run-1": {
+      "readyAfterMs": 256786,
+      "echo": {
+        "modelId": "magipilot-echo-tools",
+        "messages": 3,
+        "tools": 47,
+        "catalogueChars": 57711,
+        "systemChars": 10842,
+        "totalChars": 12419
+      },
+      "agent": {
+        "claude": {
+          "requests": [
+            {
+              "modelId": "claude-cli.haiku",
+              "messages": 3,
+              "promptChars": 74690,
+              "tools": 47,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 26621,
+              "cachedTokens": 548,
+              "firstCallInputTokens": 26621,
+              "firstCallCachedTokens": 548,
+              "outputChars": 272,
+              "ms": 2653,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": false
+              }
+            }
+          ],
+          "toolCallRequests": 0,
+          "final": {
+            "modelId": "claude-cli.haiku",
+            "messages": 3,
+            "promptChars": 74690,
+            "tools": 47,
+            "toolCalls": 0,
+            "toolMode": "Auto",
+            "inputTokens": 26621,
+            "cachedTokens": 548,
+            "firstCallInputTokens": 26621,
+            "firstCallCachedTokens": 548,
+            "outputChars": 272,
+            "ms": 2653,
+            "outcome": "complete",
+            "markers": {
+              "ORCHID-42": true,
+              "add": false
+            }
+          },
+          "ms": 6045
+        },
+        "codex": [
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 1,
+                "toolMode": "Auto",
+                "calledTools": [
+                  "read_file"
+                ],
+                "inputTokens": 54092,
+                "cachedTokens": 36864,
+                "outputChars": 0,
+                "ms": 10199,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              },
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 5,
+                "promptChars": 72694,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 27191,
+                "cachedTokens": 0,
+                "outputChars": 46,
+                "ms": 4315,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": true,
+                  "add": true
+                }
+              }
+            ],
+            "toolCallRequests": 1,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 5,
+              "promptChars": 72694,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 27191,
+              "cachedTokens": 0,
+              "outputChars": 46,
+              "ms": 4315,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            },
+            "ms": 18070
+          },
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 1,
+                "toolMode": "Auto",
+                "calledTools": [
+                  "read_file"
+                ],
+                "inputTokens": 54036,
+                "cachedTokens": 26752,
+                "outputChars": 0,
+                "ms": 11654,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              },
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 5,
+                "promptChars": 72694,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 27190,
+                "cachedTokens": 10112,
+                "outputChars": 47,
+                "ms": 4447,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": true,
+                  "add": true
+                }
+              }
+            ],
+            "toolCallRequests": 1,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 5,
+              "promptChars": 72694,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 27190,
+              "cachedTokens": 10112,
+              "outputChars": 47,
+              "ms": 4447,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            },
+            "ms": 19568
+          },
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 1,
+                "toolMode": "Auto",
+                "calledTools": [
+                  "read_file"
+                ],
+                "inputTokens": 54011,
+                "cachedTokens": 0,
+                "outputChars": 0,
+                "ms": 9105,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              },
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 5,
+                "promptChars": 72694,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 27162,
+                "cachedTokens": 10112,
+                "outputChars": 46,
+                "ms": 4974,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": true,
+                  "add": true
+                }
+              }
+            ],
+            "toolCallRequests": 1,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 5,
+              "promptChars": 72694,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 27162,
+              "cachedTokens": 10112,
+              "outputChars": 46,
+              "ms": 4974,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            },
+            "ms": 17592
+          },
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 1,
+                "toolMode": "Auto",
+                "calledTools": [
+                  "read_file"
+                ],
+                "inputTokens": 54004,
+                "cachedTokens": 26752,
+                "outputChars": 0,
+                "ms": 10019,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              },
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 5,
+                "promptChars": 72694,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 27183,
+                "cachedTokens": 0,
+                "outputChars": 46,
+                "ms": 4653,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": true,
+                  "add": true
+                }
+              }
+            ],
+            "toolCallRequests": 1,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 5,
+              "promptChars": 72694,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 27183,
+              "cachedTokens": 0,
+              "outputChars": 46,
+              "ms": 4653,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            },
+            "ms": 18066
+          }
+        ]
+      },
+      "inlineChat": {
+        "modelId": "claude-cli.haiku",
+        "messages": 3,
+        "promptChars": 4442,
+        "tools": 1,
+        "toolCalls": 1,
+        "toolMode": "Auto",
+        "calledTools": [
+          "replace_string_in_file"
+        ],
+        "inputTokens": 3070,
+        "cachedTokens": 548,
+        "firstCallInputTokens": 3070,
+        "firstCallCachedTokens": 548,
+        "outputChars": 35,
+        "ms": 2821,
+        "outcome": "complete",
+        "markers": {
+          "ORCHID-42": false,
+          "add": true
+        }
+      },
+      "inlineChatCodex": {
+        "reached": false
+      },
+      "cliCalls": 10
+    },
+    "run-2": {
+      "readyAfterMs": 266333,
+      "echo": {
+        "modelId": "magipilot-echo-tools",
+        "messages": 3,
+        "tools": 47,
+        "catalogueChars": 57711,
+        "systemChars": 5153,
+        "totalChars": 5559
+      },
+      "agent": {
+        "claude": {
+          "requests": [
+            {
+              "modelId": "claude-cli.haiku",
+              "messages": 3,
+              "promptChars": 74690,
+              "tools": 47,
+              "toolCalls": 1,
+              "toolMode": "Auto",
+              "calledTools": [
+                "read_file"
+              ],
+              "inputTokens": 26626,
+              "cachedTokens": 548,
+              "firstCallInputTokens": 26626,
+              "firstCallCachedTokens": 548,
+              "outputChars": 50,
+              "ms": 3020,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": false,
+                "add": false
+              }
+            },
+            {
+              "modelId": "claude-cli.haiku",
+              "messages": 5,
+              "promptChars": 75292,
+              "tools": 47,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 26915,
+              "cachedTokens": 25136,
+              "firstCallInputTokens": 26915,
+              "firstCallCachedTokens": 25136,
+              "outputChars": 105,
+              "ms": 2194,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            }
+          ],
+          "toolCallRequests": 1,
+          "final": {
+            "modelId": "claude-cli.haiku",
+            "messages": 5,
+            "promptChars": 75292,
+            "tools": 47,
+            "toolCalls": 0,
+            "toolMode": "Auto",
+            "inputTokens": 26915,
+            "cachedTokens": 25136,
+            "firstCallInputTokens": 26915,
+            "firstCallCachedTokens": 25136,
+            "outputChars": 105,
+            "ms": 2194,
+            "outcome": "complete",
+            "markers": {
+              "ORCHID-42": true,
+              "add": true
+            }
+          },
+          "ms": 9059
+        },
+        "codex": [
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 1,
+                "toolMode": "Auto",
+                "calledTools": [
+                  "read_file"
+                ],
+                "inputTokens": 81274,
+                "cachedTokens": 53632,
+                "outputChars": 0,
+                "ms": 11453,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              },
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 5,
+                "promptChars": 72694,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 27230,
+                "cachedTokens": 10112,
+                "outputChars": 46,
+                "ms": 4194,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": true,
+                  "add": true
+                }
+              }
+            ],
+            "toolCallRequests": 1,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 5,
+              "promptChars": 72694,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 27230,
+              "cachedTokens": 10112,
+              "outputChars": 46,
+              "ms": 4194,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            },
+            "ms": 19080
+          },
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 1,
+                "toolMode": "Auto",
+                "calledTools": [
+                  "read_file"
+                ],
+                "inputTokens": 53985,
+                "cachedTokens": 26752,
+                "outputChars": 0,
+                "ms": 11899,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              },
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 5,
+                "promptChars": 72694,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 27209,
+                "cachedTokens": 0,
+                "outputChars": 46,
+                "ms": 4078,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": true,
+                  "add": true
+                }
+              }
+            ],
+            "toolCallRequests": 1,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 5,
+              "promptChars": 72694,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 27209,
+              "cachedTokens": 0,
+              "outputChars": 46,
+              "ms": 4078,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            },
+            "ms": 19577
+          },
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 26952,
+                "cachedTokens": 0,
+                "outputChars": 90,
+                "ms": 4535,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              }
+            ],
+            "toolCallRequests": 0,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 3,
+              "promptChars": 72142,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 26952,
+              "cachedTokens": 0,
+              "outputChars": 90,
+              "ms": 4535,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": false,
+                "add": false
+              }
+            },
+            "ms": 8070
+          },
+          {
+            "requests": [
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 3,
+                "promptChars": 72142,
+                "tools": 46,
+                "toolCalls": 1,
+                "toolMode": "Auto",
+                "calledTools": [
+                  "read_file"
+                ],
+                "inputTokens": 54065,
+                "cachedTokens": 36864,
+                "outputChars": 0,
+                "ms": 9953,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": false,
+                  "add": false
+                }
+              },
+              {
+                "modelId": "codex-cli.gpt-6-luna",
+                "messages": 5,
+                "promptChars": 72694,
+                "tools": 46,
+                "toolCalls": 0,
+                "toolMode": "Auto",
+                "inputTokens": 27178,
+                "cachedTokens": 10112,
+                "outputChars": 46,
+                "ms": 4388,
+                "outcome": "complete",
+                "markers": {
+                  "ORCHID-42": true,
+                  "add": true
+                }
+              }
+            ],
+            "toolCallRequests": 1,
+            "final": {
+              "modelId": "codex-cli.gpt-6-luna",
+              "messages": 5,
+              "promptChars": 72694,
+              "tools": 46,
+              "toolCalls": 0,
+              "toolMode": "Auto",
+              "inputTokens": 27178,
+              "cachedTokens": 10112,
+              "outputChars": 46,
+              "ms": 4388,
+              "outcome": "complete",
+              "markers": {
+                "ORCHID-42": true,
+                "add": true
+              }
+            },
+            "ms": 17570
+          }
+        ]
+      },
+      "inlineChat": {
+        "modelId": "claude-cli.haiku",
+        "messages": 3,
+        "promptChars": 4442,
+        "tools": 1,
+        "toolCalls": 1,
+        "toolMode": "Auto",
+        "calledTools": [
+          "replace_string_in_file"
+        ],
+        "inputTokens": 3064,
+        "cachedTokens": 1868,
+        "firstCallInputTokens": 3064,
+        "firstCallCachedTokens": 1868,
+        "outputChars": 36,
+        "ms": 2660,
+        "outcome": "complete",
+        "markers": {
+          "ORCHID-42": false,
+          "add": true
+        }
+      },
+      "inlineChatCodex": {
+        "reached": false
+      },
+      "cliCalls": 10
+    }
+  },
+  "real-prompt-step-1": {
+    "note": "The captured Copilot prompt, straight to the CLI. The prompt itself is not in the repository.",
+    "today": {
+      "runs": 6,
+      "readFileWithOneApiCall": 5
+    },
+    "file-and-reminder": {
+      "runs": 16,
+      "readFileWithOneApiCall": 16
+    }
+  }
+}

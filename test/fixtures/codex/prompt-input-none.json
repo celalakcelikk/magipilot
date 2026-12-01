@@ -1,0 +1,79 @@
+[
+  {
+    "type": "message",
+    "id": "msg_01a1b081-0c04-72a3-8b05-7b8f6f776f31",
+    "role": "developer",
+    "content": [
+      {
+        "type": "input_text",
+        "text": "(text removed)"
+      }
+    ],
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "auto-compact-0",
+      "create_time": 1793962609.668819,
+      "content_item_kinds": [
+        "model.base_instructions"
+      ],
+      "content_item_metadata": [
+        {
+          "provenance": {
+            "type": "harness",
+            "hook": false
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "message",
+    "id": "msg_01a1b081-0c04-72a3-8b05-7b92b070d1d5",
+    "role": "user",
+    "content": [
+      {
+        "type": "input_text",
+        "text": "(text removed)"
+      }
+    ],
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "auto-compact-0",
+      "create_time": 1793962609.668822,
+      "content_item_kinds": [
+        "environments.environment_context"
+      ],
+      "content_item_metadata": [
+        {
+          "provenance": {
+            "type": "harness",
+            "hook": false
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "message",
+    "id": "msg_01a1b081-0c04-72a3-8b05-7ba08d542263",
+    "role": "user",
+    "content": [
+      {
+        "type": "input_text",
+        "text": "(text removed)"
+      }
+    ],
+    "internal_chat_message_metadata_passthrough": {
+      "turn_id": "auto-compact-0",
+      "create_time": 1793962609.668913,
+      "content_item_kinds": [
+        "user.text"
+      ],
+      "content_item_metadata": [
+        {
+          "provenance": {
+            "type": "user"
+          }
+        }
+      ]
+    }
+  }
+]

@@ -1,6 +1,7 @@
 // npm run bench — runs the completion bench matrix against real backends.
 // Usage: npm run bench -- [--only row1,row2] [--samples N] [--out .bench/results.json]
 // An existing --out file is updated in place: re-run rows replace their previous results.
+import './lib/refuseWindowsBench.mjs'; // first: refuses Windows before anything else runs (I8)
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus, release, totalmem } from 'node:os';

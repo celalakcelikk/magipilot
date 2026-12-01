@@ -5,3 +5,5 @@
 !LICENSE
 !CHANGELOG.md
 !media/icon.png
+assets/**
+.claude/**

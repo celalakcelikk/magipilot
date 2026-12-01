@@ -1,0 +1,205 @@
+{
+  "acceptedOn": {
+    "vscode": "1.146.0",
+    "copilotChat": "0.74.0",
+    "date": "2026-11-16"
+  },
+  "scenarios": {
+    "S1": {
+      "fail": {
+        "partKinds": [
+          "text"
+        ],
+        "roles": [
+          1,
+          3
+        ],
+        "attachmentAttributes": [
+          "id"
+        ],
+        "idKinds": [
+          "fileLabel"
+        ],
+        "resultKinds": []
+      },
+      "warn": {
+        "optionKeys": [
+          "configuration",
+          "includeEncryptedThinking",
+          "modelConfiguration",
+          "modelOptions",
+          "requestInitiator",
+          "toolMode",
+          "tools"
+        ],
+        "configurationKeys": [
+          "contextTier"
+        ],
+        "initiator": "extension",
+        "toolMode": "auto",
+        "pathAttributes": [],
+        "evidenceKinds": [
+          "filepathMarker"
+        ]
+      }
+    },
+    "S2": {
+      "fail": {
+        "partKinds": [
+          "text"
+        ],
+        "roles": [
+          1,
+          3
+        ],
+        "attachmentAttributes": [
+          "id"
+        ],
+        "idKinds": [
+          "bare"
+        ],
+        "resultKinds": []
+      },
+      "warn": {
+        "optionKeys": [
+          "configuration",
+          "includeEncryptedThinking",
+          "modelConfiguration",
+          "modelOptions",
+          "requestInitiator",
+          "toolMode",
+          "tools"
+        ],
+        "configurationKeys": [
+          "contextTier"
+        ],
+        "initiator": "extension",
+        "toolMode": "auto",
+        "pathAttributes": [],
+        "evidenceKinds": [
+          "filepathMarker"
+        ]
+      }
+    },
+    "S3": {
+      "fail": {
+        "partKinds": [
+          "text"
+        ],
+        "roles": [
+          1,
+          3
+        ],
+        "attachmentAttributes": [
+          "id"
+        ],
+        "idKinds": [
+          "fileLabel"
+        ],
+        "resultKinds": []
+      },
+      "warn": {
+        "optionKeys": [
+          "configuration",
+          "includeEncryptedThinking",
+          "modelConfiguration",
+          "modelOptions",
+          "requestInitiator",
+          "toolMode",
+          "tools"
+        ],
+        "configurationKeys": [
+          "contextTier"
+        ],
+        "initiator": "extension",
+        "toolMode": "auto",
+        "pathAttributes": [],
+        "evidenceKinds": [
+          "filepathMarker"
+        ]
+      }
+    },
+    "S4": {
+      "fail": {
+        "partKinds": [
+          "text"
+        ],
+        "roles": [
+          1,
+          3
+        ],
+        "attachmentAttributes": [
+          "id"
+        ],
+        "idKinds": [
+          "bare"
+        ],
+        "resultKinds": []
+      },
+      "warn": {
+        "optionKeys": [
+          "configuration",
+          "includeEncryptedThinking",
+          "modelConfiguration",
+          "modelOptions",
+          "requestInitiator",
+          "toolMode",
+          "tools"
+        ],
+        "configurationKeys": [
+          "contextTier"
+        ],
+        "initiator": "extension",
+        "toolMode": "auto",
+        "pathAttributes": [],
+        "evidenceKinds": [
+          "filepathMarker"
+        ]
+      }
+    },
+    "S5": {
+      "fail": {
+        "partKinds": [
+          "text",
+          "toolCall",
+          "toolResult"
+        ],
+        "roles": [
+          1,
+          2,
+          3
+        ],
+        "attachmentAttributes": [],
+        "idKinds": [],
+        "resultKinds": [
+          "text"
+        ]
+      },
+      "warn": {
+        "optionKeys": [
+          "configuration",
+          "includeEncryptedThinking",
+          "modelConfiguration",
+          "modelOptions",
+          "requestInitiator",
+          "toolMode",
+          "tools"
+        ],
+        "configurationKeys": [
+          "contextTier"
+        ],
+        "initiator": "extension",
+        "toolMode": "auto",
+        "pathAttributes": [],
+        "evidenceKinds": []
+      }
+    }
+  },
+  "lastChecked": {
+    "vscode": "1.146.0",
+    "commit": "69047191fc427f2f92828279aae1d90d8eeda7ab",
+    "copilotChat": "0.74.0",
+    "srcHash": "e9107bcbea01ba52dbd312c585ada52ba3a31f92788043102eced4452dd23c0e",
+    "date": "2026-11-16"
+  }
+}

@@ -34,6 +34,28 @@ export function isExplicitNo(answer: string): boolean {
   return /^no[.!]?$/i.test(answer.trim().replace(/^["'`*]+|["'`*]+$/g, ''));
 }
 
+/**
+ * L11 (docs/plans/phase-5-windows.md §5.4): the run's leak count from `auditLeaks()`; an audit
+ * that throws (a failed or hanging snapshot on win32) gives 'unknown'.
+ */
+export async function auditLeakCount(
+  audit: () => Promise<number[]>,
+): Promise<number[] | 'unknown'> {
+  try {
+    return await audit();
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * Whether the run fails: an invariant failed, or the leak count is 'unknown' (L11). The second
+ * holds in every mode, `--only auth` included, whose invariants have no process check.
+ */
+export function runFailed(report: InvariantReport, leaked: number[] | 'unknown'): boolean {
+  return report.failures.length > 0 || leaked === 'unknown';
+}
+
 function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
@@ -167,19 +189,71 @@ export function evaluateInvariants(summary: Json): InvariantReport {
       codex.exitCode === 0 && codex.timedOut !== true && obj(codex.envelope).valid === true,
       'the last message is the envelope (--output-schema)',
     );
-    for (const [id, call] of [
-      ['S1-claude-call', claude],
-      ['S1-codex-call', codex],
-    ] as const) {
+    // A fresh tool name per run, in Claude's case only in its system prompt file: a call proves the
+    // CLI read the file, which `--help` names only in passing (phase-6-step-cost.md C7). The usual
+    // `read_file` proves nothing: stdin asks to read a file, and a model can guess that name.
+    const toolName = typeof s1.toolName === 'string' ? s1.toolName : '';
+    const asksForTool = (call: Json): boolean => {
       const calls = obj(call.envelope).toolCalls;
-      should(
-        id,
-        Array.isArray(calls) && calls.includes('read_file'),
-        'the model requested read_file through tool_calls',
-      );
-    }
+      return toolName !== '' && Array.isArray(calls) && calls.includes(toolName);
+    };
+    must(
+      'S1-claude-call',
+      asksForTool(claude),
+      `the model requested ${toolName}, named only in --system-prompt-file`,
+    );
+    should(
+      'S1-codex-call',
+      asksForTool(codex),
+      `the model requested ${toolName} through tool_calls`,
+    );
   }
   if (summary.only === 'structured') {
+    must('processes', obj(summary.processes).leaked === 0, 'no process outlives the run');
+    return report;
+  }
+
+  // I (phase-6-codex-isolation.md C6): Codex has no tool of its own, with controls that show each
+  // check can see tools at all.
+  const isolation = obj(checks.I_codexIsolation);
+  if (Object.keys(isolation).length > 0) {
+    const everyModel = Object.entries(obj(isolation.everyModel));
+    must(
+      'I1',
+      everyModel.length > 0 && everyModel.every(([, verdict]) => verdict === 'clean'),
+      `every catalog entry lists no tool, and its control lists some (${everyModel.map(([id, v]) => `${id}=${String(v)}`).join(', ')})`,
+    );
+    const rollouts = Object.entries(obj(isolation.rollouts));
+    must('I2', rollouts.length > 0, 'real rollouts were read');
+    for (const [model, value] of rollouts) {
+      const r = obj(value);
+      must(
+        `I2/${model}`,
+        r.exitCode === 0 &&
+          r.failed === false &&
+          r.found === true &&
+          Array.isArray(r.additionalTools) &&
+          r.additionalTools.length === 0 &&
+          r.toolCalls === 0,
+        `the signed-in rollout offers no tool and calls none (got [${String(r.additionalTools)}], ${String(r.toolCalls)} calls)`,
+      );
+    }
+    const control = obj(isolation.rolloutControl);
+    must(
+      'I2-control',
+      control.found === true &&
+        Array.isArray(control.additionalTools) &&
+        control.additionalTools.includes('functions.exec'),
+      `a run with no catalog shows tools in its rollout, so the check can see them (got [${String(control.additionalTools)}])`,
+    );
+    const web = obj(isolation.web);
+    must(
+      'I3',
+      web.nativeTool === false && web.exitCode === 0 && web.failed === false,
+      `a production run asked to open a web page used no native tool (${String(web.refused ?? web.text)})`,
+    );
+  }
+  if (summary.only === 'isolation') {
     must('processes', obj(summary.processes).leaked === 0, 'no process outlives the run');
     return report;
   }

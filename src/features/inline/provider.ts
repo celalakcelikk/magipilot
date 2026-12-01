@@ -6,7 +6,8 @@ import type { BackendRegistry, Resolution } from '../../core/backends/registry';
 import type { Backend } from '../../core/backends/types';
 import type { CompletionCache } from '../../core/cache';
 import { extractCursorContext } from '../../core/context/cursor';
-import { isExcluded, platformExcludeOptions } from '../../core/context/exclude';
+import { platformExcludeOptions } from '../../core/context/exclude';
+import { inlineExcluded } from '../../core/context/pathOracle';
 import type {
   DependencyCheck,
   ImportContext,
@@ -38,6 +39,14 @@ export interface InlineDeps {
   status: StatusBar;
   imports: ImportContext;
   settings(): InlineSettings;
+  /**
+   * A function that gives the native real path of a document as the patterns are matched against
+   * it, or the unknown marker; undefined off Windows (`PathOracle.inlineRealPaths`,
+   * docs/plans/phase-5-windows.md P10). WIN-PERF-1 (round 19, A44b): each call gives a function with
+   * one fresh listing memo; the provider calls it once per synchronous stretch and never keeps the
+   * function across an `await` or a request.
+   */
+  realPaths?: () => (fsPath: string) => string | undefined;
 }
 
 function delay(ms: number, token: vscode.CancellationToken): Promise<boolean> {
@@ -130,25 +139,52 @@ export class InlineProvider implements vscode.InlineCompletionItemProvider {
     return vscode.workspace.asRelativePath(document.uri, false);
   }
 
-  /** PLAN §6.2 skip rules for this document under the given settings. */
+  /**
+   * The exclusion test of a document, a gathered import and an open tab (rule 6, P10): the path
+   * as matched and, on Windows, also its native real path (an 8.3 short name). `realPath` is the
+   * current synchronous stretch's (WIN-PERF-1): it must not be kept across an `await`.
+   */
+  private excluded(
+    path: string,
+    fsPath: string | undefined,
+    exclude: readonly string[],
+    realPath: ((fsPath: string) => string | undefined) | undefined,
+  ): boolean {
+    return inlineExcluded(path, fsPath, exclude, platformExcludeOptions(), realPath);
+  }
+
+  /** A fresh real-path function, with its own listing memo, for one synchronous stretch. */
+  private stretch(): ((fsPath: string) => string | undefined) | undefined {
+    return this.deps.realPaths?.();
+  }
+
+  private fileOf(document: vscode.TextDocument): string | undefined {
+    return document.uri.scheme === 'file' ? document.uri.fsPath : undefined;
+  }
+
+  /** PLAN §6.2 skip rules for this document under the given settings, in the caller's stretch. */
   private skipped(
     document: vscode.TextDocument,
     automatic: boolean,
     settings: InlineSettings,
+    realPath: ((fsPath: string) => string | undefined) | undefined,
   ): boolean {
     if (!ALLOWED_SCHEMES.has(document.uri.scheme)) return true;
     const editor = vscode.window.activeTextEditor;
     const hasSelection =
       editor?.document === document && editor.selections.some((selection) => !selection.isEmpty);
+    const path = this.pathOf(document);
     const reason = skipReason({
       settings,
       automatic,
       hasSelection,
       languageId: document.languageId,
-      path: this.pathOf(document),
+      path,
       sizeBytes: Buffer.byteLength(document.getText(), 'utf8'),
     });
-    return reason !== undefined;
+    return (
+      reason !== undefined || this.excluded(path, this.fileOf(document), settings.exclude, realPath)
+    );
   }
 
   async provideInlineCompletionItems(
@@ -163,7 +199,8 @@ export class InlineProvider implements vscode.InlineCompletionItemProvider {
     const automatic = context.triggerKind === vscode.InlineCompletionTriggerKind.Automatic;
     // The manual trigger (Alt+\) tries again at once, also during a cool-down (AC4).
     if (!automatic) this.cooldowns.clear();
-    if (this.skipped(document, automatic, this.deps.settings())) return [];
+    // Stretch 1 (WIN-PERF-1): its own memo, before the first await.
+    if (this.skipped(document, automatic, this.deps.settings(), this.stretch())) return [];
 
     const path = this.pathOf(document);
     const text = document.getText();
@@ -240,7 +277,11 @@ export class InlineProvider implements vscode.InlineCompletionItemProvider {
       // Re-check with the settings in force right now, immediately before anything is sent: the
       // exclude list or the enabled switch may have changed while debouncing (P1-I002).
       const settings = this.deps.settings();
-      if (this.skipped(document, automatic, settings)) return [];
+      // WIN-PERF-1 (round 19, A44b): one listing memo for this synchronous stretch, from the skip
+      // check to the backend call: the document, the imports and the open tabs share it. No await
+      // lies before `backend.complete`, and `realPath` is not used after it.
+      const realPath = this.stretch();
+      if (this.skipped(document, automatic, settings, realPath)) return [];
       const { prefix, suffix } = extractCursorContext(
         text,
         offset,
@@ -251,13 +292,13 @@ export class InlineProvider implements vscode.InlineCompletionItemProvider {
         ? imports.snippets
             .map((snippet, i) => ({ snippet, dependency: imports.dependencies[i]! }))
             .filter(
-              ({ snippet }) =>
-                !isExcluded(snippet.path, settings.exclude, platformExcludeOptions()),
+              ({ snippet, dependency }) =>
+                !this.excluded(snippet.path, dependency.path, settings.exclude, realPath),
             )
         : [];
       const snippets = mergeSnippets(
         kept.map(({ snippet }) => snippet),
-        selectSnippets(prefix, this.snippetSources(document, settings), {
+        selectSnippets(prefix, this.snippetSources(document, settings, realPath), {
           exclude: settings.exclude,
         }),
       );
@@ -413,8 +454,15 @@ export class InlineProvider implements vscode.InlineCompletionItemProvider {
     return undefined;
   }
 
-  /** Other open tabs; excluded, oversized and non-file documents are never read (rule 6). */
-  private snippetSources(document: vscode.TextDocument, settings: InlineSettings): SnippetSource[] {
+  /**
+   * Other open tabs; excluded, oversized and non-file documents are never read (rule 6). In the
+   * caller's synchronous stretch (`realPath`, WIN-PERF-1).
+   */
+  private snippetSources(
+    document: vscode.TextDocument,
+    settings: InlineSettings,
+    realPath: ((fsPath: string) => string | undefined) | undefined,
+  ): SnippetSource[] {
     const open = new Map(vscode.workspace.textDocuments.map((doc) => [doc.uri.toString(), doc]));
     const seen = new Set<string>([document.uri.toString()]);
     const sources: SnippetSource[] = [];
@@ -427,7 +475,7 @@ export class InlineProvider implements vscode.InlineCompletionItemProvider {
       if (!other || other.languageId !== document.languageId) continue;
       if (!ALLOWED_SCHEMES.has(other.uri.scheme)) continue;
       const path = this.pathOf(other);
-      if (isExcluded(path, settings.exclude, platformExcludeOptions())) continue;
+      if (this.excluded(path, this.fileOf(other), settings.exclude, realPath)) continue;
       const text = other.getText();
       if (Buffer.byteLength(text, 'utf8') > settings.maxFileSizeKb * 1024) continue;
       sources.push({ path, text });

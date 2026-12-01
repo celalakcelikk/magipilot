@@ -5,7 +5,14 @@
 // (docs/cli-notes.md, "Failures"; the limit and context phrases there are unverified).
 
 export type CliFailureKind =
-  'not-installed' | 'not-logged-in' | 'limit' | 'context' | 'timeout' | 'cancelled' | 'other';
+  | 'not-installed'
+  | 'not-logged-in'
+  | 'limit'
+  | 'context'
+  | 'timeout'
+  | 'cancelled'
+  | 'isolation'
+  | 'other';
 
 export type CliName = 'claude' | 'codex';
 
@@ -23,8 +30,10 @@ const CLAUDE_CONTEXT =
 
 // codex-cli 0.164.0: a missing login was captured ("401 Unauthorized"); the limit phrases are
 // from its binary ("You’ve hit your usage limit", "Usage limit reached", "You've reached your
-// usage limit"), unverified.
-const CODEX_NOT_LOGGED_IN = /\b(?:401 unauthorized|not logged in)\b/i;
+// usage limit"), unverified. codex-cli 0.170.0 refuses a dead ChatGPT sign-in with "… your refresh
+// token was already used. Please log out and sign in again." (captured on Windows, phase-5c step 8).
+const CODEX_NOT_LOGGED_IN =
+  /\b(?:401 unauthorized|not logged in|please log out and sign in again)\b/i;
 const CODEX_LIMIT =
   /\b(?:usage limit reached|you['’]ve (?:hit|reached) your usage limit|429 too many requests)\b/i;
 // "Codex ran out of room in the model's context window. …" and "context window exceeded", from the
@@ -65,12 +74,22 @@ export function classifyCodexMessage(text: string): CliFailureKind | undefined {
 
 const LABEL: Record<CliName, string> = { claude: 'Claude Code CLI', codex: 'Codex CLI' };
 
-/** The fixed message for a kind: what happened and what to do. */
-export function failureMessage(cli: CliName, kind: CliFailureKind): string {
+/**
+ * The fixed message for a kind: what happened and what to do. On Windows "not installed" also
+ * covers a value the resolver refused (docs/plans/phase-5-windows.md R5, E-f): `isAvailable()` is
+ * a boolean, so this one sentence says what the path setting accepts there.
+ */
+export function failureMessage(
+  cli: CliName,
+  kind: CliFailureKind,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const label = LABEL[cli];
   switch (kind) {
     case 'not-installed':
-      return `The ${label} was not found. Install it, or set \`magipilot.${cli}.path\`.`;
+      return platform === 'win32'
+        ? `The ${label} was not found. Install it, or set \`magipilot.${cli}.path\` to the full path of ${cli}.exe or of the .cmd that npm installs.`
+        : `The ${label} was not found. Install it, or set \`magipilot.${cli}.path\`.`;
     case 'not-logged-in':
       return cli === 'claude'
         ? 'The Claude Code CLI is not logged in. Run `claude` in a terminal and log in.'
@@ -85,6 +104,8 @@ export function failureMessage(cli: CliName, kind: CliFailureKind): string {
       return `The ${label} did not answer in time.`;
     case 'cancelled':
       return `The ${label} request was cancelled.`;
+    case 'isolation':
+      return `The ${label} could not start without its own tools, so Magipilot did not run it. Update the ${label} and Magipilot.`;
     case 'other':
       return `The ${label} failed. See the log for details.`;
   }
@@ -113,6 +134,7 @@ const KINDS: ReadonlySet<string> = new Set<CliFailureKind>([
   'context',
   'timeout',
   'cancelled',
+  'isolation',
   'other',
 ]);
 

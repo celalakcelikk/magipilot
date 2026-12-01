@@ -1,5 +1,6 @@
 // Sanitizes raw CLI output before it is committed as a test fixture:
-// no absolute user paths, no socket paths, and no list of the user's installed plugins/skills.
+// no absolute user paths (the home folder, and `C:\Users\<name>` on Windows), no socket paths,
+// and no list of the user's installed plugins/skills.
 
 const REDACTED_LIST_KEYS = new Set([
   'slash_commands',
@@ -18,6 +19,16 @@ export interface SanitizeContext {
   extraPaths?: readonly string[];
 }
 
+/**
+ * A Windows home folder in either separator form, the JSON-escaped one included; the separators
+ * before and after `Users` need not match, and each is written back as found. The user name
+ * runs to the next separator and may hold spaces, so a name like `First Last` goes whole; a name
+ * followed by more text on the same line takes that text with it (the safe direction).
+ */
+const WINDOWS_HOME = /([A-Za-z]:)(\\{1,2}|\/)Users(\\{1,2}|\/)[^\\/:*?"<>|\r\n\t]+/gi;
+/** The user name written in its place; scripts/lib/userPaths.mjs allows only this one. */
+const WINDOWS_USER = 'USER';
+
 function replaceAll(text: string, search: string, replacement: string): string {
   return search === '' ? text : text.split(search).join(replacement);
 }
@@ -30,6 +41,11 @@ export function sanitizeText(text: string, context: SanitizeContext): string {
     out = replaceAll(out, path, '/tmp/magipilot-fixture');
   }
   out = replaceAll(out, context.homeDir, '/Users/USER');
+  out = out.replace(
+    WINDOWS_HOME,
+    (_match, drive: string, before: string, after: string) =>
+      `${drive}${before}Users${after}${WINDOWS_USER}`,
+  );
   return out;
 }
 

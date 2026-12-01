@@ -45,3 +45,27 @@ describe('README.md', () => {
     expect(readme).toContain('code --install-extension');
   });
 });
+
+// docs/plans/phase-5-windows.md G9: the two settings state their Windows behaviour (verifier
+// findings at 4623a03: no test pinned these texts).
+describe('Windows setting texts (phase-5-windows G9)', () => {
+  const text = (setting: string): string =>
+    (pkg.contributes.configuration.properties[setting] as { markdownDescription: string })
+      .markdownDescription;
+
+  // Phase 5c (§4.1): tool calling is available on Windows, so the sentence that said it was not is
+  // gone.
+  it('no longer limits tool calling by platform (phase 5c)', () => {
+    const toolCalling = text('magipilot.chat.toolCalling');
+    expect(toolCalling.endsWith(' User setting only.')).toBe(true);
+    expect(toolCalling).not.toMatch(/windows/i);
+  });
+
+  it('says a backslash is a folder separator on Windows in the exclude patterns', () => {
+    expect(
+      text('magipilot.exclude').endsWith(
+        ' On Windows, `\\` is a folder separator like `/`, in patterns and in paths.',
+      ),
+    ).toBe(true);
+  });
+});

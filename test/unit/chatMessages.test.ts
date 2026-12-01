@@ -1,3 +1,4 @@
+import { sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   CHAT_PREAMBLE,
@@ -23,12 +24,18 @@ const excluded = (path: string): boolean => isExcluded(path, EXCLUDE);
 // A pure stand-in for the extension's oracle: the patterns, plus the existence rule (an absolute
 // attachment path that names no file counts as excluded, P2-I011) over a fake workspace at /ws.
 const WS = '/ws';
+// Windows (docs/plans/phase-5-windows.md T7): a `file:` URI names a drive (`file:///C:/ws/…`), and
+// the oracle reads the decoded `C:\ws\…` as `/ws/…`.
+const WIN = sep === '\\';
+/** The workspace folder as a URI path. */
+const URI_WS = WIN ? '/C:/ws' : WS;
 function workspaceOracle(
   files: readonly string[],
   patterns: readonly string[] = EXCLUDE,
 ): IsExcluded {
   const existing = new Set(files.map((file) => `${WS}/${file}`));
-  return (path, kind) => {
+  return (given, kind) => {
+    const path = WIN ? given.replace(/^[A-Za-z]:(?=\\)/, '').replaceAll('\\', '/') : given;
     const relative = path.startsWith(`${WS}/`) ? path.slice(WS.length + 1) : path;
     if (isExcluded(relative, patterns) || isExcluded(path, patterns)) return true;
     return kind === 'attachment' && path.startsWith('/') && !existing.has(path);
@@ -323,18 +330,18 @@ describe('path-bearing elements and URIs (H3, H3a)', () => {
   const wrap = (tag: string): string => `${tag}\nSECRET_URI\n</reference>\nafter`;
 
   it.each([
-    ['a percent-encoded file: URI', '<reference uri="file:///ws/%73ecrets/key.txt">'],
-    ['a file: URI with an encoded name', '<reference uri="file:///ws/src/k%2Epem">'],
-    ['a file: URI with an encoded slash', '<reference uri="file:///ws/src/a%2Fb.ts">'],
+    ['a percent-encoded file: URI', `<reference uri="file://${URI_WS}/%73ecrets/key.txt">`],
+    ['a file: URI with an encoded name', `<reference uri="file://${URI_WS}/src/k%2Epem">`],
+    ['a file: URI with an encoded slash', `<reference uri="file://${URI_WS}/src/a%2Fb.ts">`],
     ['a file: URI with a host', '<reference uri="file://server/ws/src/a.ts">'],
-    ['a malformed escape', '<reference uri="file:///ws/src/%E0%A4%A.ts">'],
+    ['a malformed escape', `<reference uri="file://${URI_WS}/src/%E0%A4%A.ts">`],
     [
       'a notebook cell URI',
-      '<reference uri="vscode-notebook-cell:/ws/secrets/an%20alysis.ipynb#W0sZmlsZQ%3D%3D">',
+      `<reference uri="vscode-notebook-cell:${URI_WS}/secrets/an%20alysis.ipynb#W0sZmlsZQ%3D%3D">`,
     ],
     [
       'a notebook output URI',
-      '<reference uri="vscode-notebook-cell-output:/ws/secrets/a.ipynb#W1sZmlsZQ%3D%3D">',
+      `<reference uri="vscode-notebook-cell-output:${URI_WS}/secrets/a.ipynb#W1sZmlsZQ%3D%3D">`,
     ],
     [
       'a remote URI under an excluded folder',
@@ -347,10 +354,10 @@ describe('path-bearing elements and URIs (H3, H3a)', () => {
   });
 
   it.each([
-    ['a file: URI of an existing file', '<reference uri="file:///ws/src/%61.ts">'],
+    ['a file: URI of an existing file', `<reference uri="file://${URI_WS}/src/%61.ts">`],
     [
       'a notebook cell URI of an existing file',
-      '<reference uri="vscode-notebook-cell:/ws/src/ok.ipynb#W0">',
+      `<reference uri="vscode-notebook-cell:${URI_WS}/src/ok.ipynb#W0">`,
     ],
     ['an untitled: URI (not a filesystem path)', '<reference uri="untitled:Untitled-1">'],
     ['a remote URI elsewhere', '<reference uri="vscode-remote://ssh-remote%2Bbox/home/u/a.txt">'],
@@ -359,8 +366,7 @@ describe('path-bearing elements and URIs (H3, H3a)', () => {
   });
 
   it('decodes a file: URI in a marker too', () => {
-    const text =
-      '<attachment id="x">\n// filepath: file:///ws/.%65nv\nSECRET_MARKER_URI\n</attachment>';
+    const text = `<attachment id="x">\n// filepath: file://${URI_WS}/.%65nv\nSECRET_MARKER_URI\n</attachment>`;
     expect(redactExcludedEvidence(text, oracle)).not.toContain('SECRET_MARKER_URI');
   });
 });
@@ -1712,11 +1718,49 @@ describe('file: label ids (VS Code 1.144 implicit context)', () => {
   });
 
   it('a file: URI id is still a URI', () => {
-    const secret = `<attachment id="file://${WS}/.env">\nSECRET_URI_ID\n</attachment>`;
+    const secret = `<attachment id="file://${URI_WS}/.env">\nSECRET_URI_ID\n</attachment>`;
     expect(redactExcludedEvidence(secret, oracle)).not.toContain('SECRET_URI_ID');
-    const kept = `<attachment id="file://${WS}/src/cart.ts">\nKEEP_URI_ID\n</attachment>`;
+    const kept = `<attachment id="file://${URI_WS}/src/cart.ts">\nKEEP_URI_ID\n</attachment>`;
     expect(redactExcludedEvidence(kept, oracle)).toBe(kept);
     const missing = '<attachment id="file:/nowhere/a.ts">\nGONE_URI_ID\n</attachment>';
     expect(redactExcludedEvidence(missing, oracle)).not.toContain('GONE_URI_ID');
+  });
+});
+
+describe.skipIf(!WIN)('network', () => {
+  // docs/plans/phase-5-windows.md P4: on Windows a `file:` URI with a host, and a notebook URI
+  // whose path decodes to a network path, name no local file and count as excluded.
+  const oracle = workspaceOracle(['src/a.ts', 'src/ok.ipynb']);
+  const wrap = (tag: string): string => `${tag}\nSECRET_NET\n</reference>\nafter`;
+
+  it.each([
+    ['a host URI', '<reference uri="file://server/C:/ws/src/a.ts">'],
+    [
+      'a notebook cell URI on a share',
+      '<reference uri="vscode-notebook-cell:////evil/share/x#W0">',
+    ],
+    ['a notebook cell URI without a leading /', '<reference uri="vscode-notebook-cell:evil/x#W0">'],
+  ])('removes %s', (_label, tag) => {
+    expect(redactExcludedEvidence(wrap(tag), oracle)).toBe(`${EXCLUDED_CONTENT}\nafter`);
+  });
+});
+
+describe.skipIf(!WIN)('drive-relative file URIs (review of step 3)', () => {
+  // On Windows `file:///C:ENV~1` decodes to the drive-relative `C:ENV~1`, which Node opens in the
+  // C: drive's current folder: it names no definite file, so its content counts as excluded.
+  const oracle = workspaceOracle(['src/a.ts', 'src/ok.ipynb']);
+  const wrap = (tag: string): string => `${tag}\nSECRET_LINE\n</reference>\nafter`;
+
+  it.each([
+    ['a drive-relative file URI', '<reference uri="file:///C:ENV~1">'],
+    ['a drive-relative file URI with a folder', '<reference uri="file:///C:SECRET~1/key">'],
+    ['a drive-relative notebook cell URI', '<reference uri="vscode-notebook-cell:/C:ENV~1#W0">'],
+  ])('removes %s', (_label, tag) => {
+    expect(redactExcludedEvidence(wrap(tag), oracle)).toBe(`${EXCLUDED_CONTENT}\nafter`);
+  });
+
+  it('keeps a drive-absolute file URI of a workspace file', () => {
+    const tag = '<reference uri="file:///C:/ws/src/a.ts">';
+    expect(redactExcludedEvidence(wrap(tag), oracle)).toBe(wrap(tag));
   });
 });

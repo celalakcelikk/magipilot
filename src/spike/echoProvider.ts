@@ -102,6 +102,19 @@ export interface EchoRequestSize {
   systemChars: number;
   /** Characters of all messages' text. */
   totalChars: number;
+  /**
+   * Test only (`MAGIPILOT_PROMPT_MARKERS`, comma-separated): whether the messages' text contained
+   * each word, yes or no, never the text (phase-6-agents-docs.md A3, A4's discovery check).
+   */
+  promptMarkers?: Record<string, boolean>;
+}
+
+function promptMarkersOf(texts: readonly string[]): Pick<EchoRequestSize, 'promptMarkers'> {
+  const words = (process.env.MAGIPILOT_PROMPT_MARKERS ?? '').split(',').filter(Boolean);
+  if (words.length === 0) return {};
+  return {
+    promptMarkers: Object.fromEntries(words.map((w) => [w, texts.some((t) => t.includes(w))])),
+  };
 }
 
 export class EchoChatProvider implements vscode.LanguageModelChatProvider {
@@ -151,6 +164,7 @@ export class EchoChatProvider implements vscode.LanguageModelChatProvider {
         .flatMap(textOf)
         .reduce((sum, t) => sum + t.length, 0),
       totalChars: texts.reduce((sum, t) => sum + t.length, 0),
+      ...promptMarkersOf(texts),
     });
     if (this.sizes.length > 50) this.sizes.shift();
     const record = (phase: ProbePhase): void =>

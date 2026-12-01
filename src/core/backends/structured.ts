@@ -10,9 +10,34 @@ export interface ToolCallRequest {
   arguments: string;
 }
 
+/** Input tokens of a call, and how many of them came from the prompt cache (meta only, rule 7). */
+export interface TokenUse {
+  inputTokens: number;
+  cachedTokens: number;
+}
+
+export interface StructuredUsage extends TokenUse {
+  /**
+   * The call's first API call alone (phase-6-step-cost.md D5, D7). One Claude Code call can make
+   * two, and the second reads what the first wrote, so only this one shows reuse between calls.
+   */
+  firstCall?: TokenUse;
+}
+
 export interface StructuredAnswer {
   message: string;
   toolCalls: ToolCallRequest[];
+  usage?: StructuredUsage;
+}
+
+/**
+ * A tool-mode prompt in two parts (phase-6-step-cost.md D2): what stays the same on every step of a
+ * chat, and the conversation. Each backend decides where they go.
+ */
+export interface ToolPromptParts {
+  /** Copilot's system text and the tool catalogue. */
+  stable: string;
+  conversation: string;
 }
 
 /**
@@ -39,7 +64,7 @@ export const ANSWER_SCHEMA = {
 
 export interface StructuredChatBackend {
   /** One turn with the answer envelope; rejects on a CLI failure or an answer that is not one. */
-  runStructured(prompt: string, opts: RunOptions): Promise<StructuredAnswer>;
+  runStructured(parts: ToolPromptParts, opts: RunOptions): Promise<StructuredAnswer>;
 }
 
 export function isStructuredChatBackend(

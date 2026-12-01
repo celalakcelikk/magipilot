@@ -1,7 +1,11 @@
 // P6 (docs/plans/phase-1.md): the inline provider inside VS Code with an injected FakeBackend.
 // Excluded files never cause a backend call, and never appear as snippets (AGENTS rule 6).
 import * as assert from 'node:assert/strict';
+import { readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import * as vscode from 'vscode';
+import { shortNameOf, skipWithoutShortNames } from '../support/shortName.mjs';
+import { skipUnlessWin32 } from '../support/skip5c.mjs';
 import { CliFailure, failureMessage } from '../../src/core/backends/failures';
 import type { Backend, CompletionRequest } from '../../src/core/backends/types';
 import type { TestApi } from '../../src/extension';
@@ -183,10 +187,79 @@ describe('Magipilot inline provider (FakeBackend)', () => {
     assert.ok(!request.prefix.includes(SECRET) && !request.suffix.includes(SECRET));
   });
 
+  it('inline completion works with the chat models off (phase-6-chat-switch.md D7)', async () => {
+    const config = (): vscode.WorkspaceConfiguration =>
+      vscode.workspace.getConfiguration('magipilot');
+    await config().update('chat.enabled', false, vscode.ConfigurationTarget.Global);
+    try {
+      const editor = await open('src/a.ts');
+      const items = await invoke(api, editor, new vscode.Position(3, 9));
+      assert.equal(fake.requests.length, 1);
+      assert.equal(items[0]?.insertText, 'a + b;');
+    } finally {
+      await config().update('chat.enabled', undefined, vscode.ConfigurationTarget.Global);
+    }
+  });
+
   it('open excluded documents never become snippets; an allowed one does', async () => {
     // All of them TypeScript, so only the exclude rule can keep them out.
     await open('.env', 'typescript');
     await open('secrets/keys.ts');
+    await open('src/b.ts');
+    const editor = await open('src/a.ts');
+    await invoke(api, editor, new vscode.Position(3, 9));
+    assert.equal(fake.requests.length, 1);
+    const snippets = fake.requests[0]!.snippets;
+    assert.deepEqual(
+      snippets.map((s) => s.path),
+      ['src/b.ts'],
+    );
+    assert.ok(snippets.every((s) => !s.text.includes(SECRET)));
+  });
+
+  // docs/plans/phase-5-windows.md T11, the integration part: the dotenv file opened by its 8.3
+  // short name (the one `dir /x` shows), as the edited document and as an open tab. The short name
+  // matches no pattern, so only the document's native real path (P10) keeps it out. win32 only;
+  // elsewhere a named platform skip.
+  const openShort = async (path: string, languageId: string): Promise<vscode.TextEditor> => {
+    let document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+    // VS Code keeps the name it was given; if it expanded it, the case would test nothing.
+    assert.equal(basename(document.uri.fsPath).toLowerCase(), basename(path).toLowerCase());
+    if (document.languageId !== languageId) {
+      document = await vscode.languages.setTextDocumentLanguage(document, languageId);
+    }
+    return vscode.window.showTextDocument(document, { preview: false });
+  };
+
+  it('win32 (T11): the dotenv file opened by its 8.3 short name gets no request', async function () {
+    skipUnlessWin32(this);
+    const allowed = join(root().fsPath, 'src', 't11-allowed-name.ts');
+    writeFileSync(allowed, 'export function add(a: number, b: number): number {\n  return \n}\n');
+    try {
+      const [envShort, allowedShort] = [
+        shortNameOf(join(root().fsPath, '.env')),
+        shortNameOf(allowed),
+      ];
+      if (envShort === undefined || allowedShort === undefined) return skipWithoutShortNames(this);
+      assert.ok(!/^\.env/i.test(envShort), envShort);
+      const secret = await openShort(join(root().fsPath, envShort), 'typescript');
+      assert.deepEqual(await invoke(api, secret, end(secret)), []);
+      assert.equal(fake.requests.length, 0);
+      // Control: an allowed file opened by its short name is served.
+      const kept = await openShort(join(root().fsPath, 'src', allowedShort), 'typescript');
+      await invoke(api, kept, new vscode.Position(1, 9));
+      assert.equal(fake.requests.length, 1);
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      rmSync(allowed, { force: true });
+    }
+  });
+
+  it('win32 (T11): the dotenv file open by its 8.3 short name never becomes a snippet', async function () {
+    skipUnlessWin32(this);
+    const envShort = shortNameOf(join(root().fsPath, '.env'));
+    if (envShort === undefined) return skipWithoutShortNames(this);
+    await openShort(join(root().fsPath, envShort), 'typescript');
     await open('src/b.ts');
     const editor = await open('src/a.ts');
     await invoke(api, editor, new vscode.Position(3, 9));
@@ -495,12 +568,37 @@ describe('Magipilot inline provider (FakeBackend)', () => {
     const texts = (request: CompletionRequest): string =>
       request.snippets.map((snippet) => `${snippet.path}\n${snippet.text}`).join('\n');
 
-    it("(a, c, d, e) a TS file gets d's signature only: nothing excluded, nothing from outside the folder", async () => {
-      const editor = await open('src/c.ts');
-      assert.equal((await invoke(api, editor, C_POSITION)).length, 1);
-      const request = fake.requests[0]!;
-      assert.deepEqual(request.snippets, [{ path: 'src/d.ts', text: SIGNATURE }]);
-      for (const word of FORBIDDEN) assert.ok(!texts(request).includes(word), word);
+    // Commit 2b (round 14, fixture split, D10): the main workspace no longer holds the link out of
+    // the folder that `src/c.ts` imports (`./link-out`); this case makes it in a before hook, to the
+    // `leak.ts` of the folder beside the workspace that c.ts imports as `away`, and removes it in an
+    // after hook, the removal checked by listing `src`.
+    describe('with its own link out of the folder (round 14)', () => {
+      const src = (): string => join(vscode.workspace.workspaceFolders![0]!.uri.fsPath, 'src');
+      const link = (): string => join(src(), 'link-out.ts');
+
+      before(function () {
+        if (process.env.MAGIPILOT_TEST_SYMLINKS === '0') return;
+        const c = readFileSync(join(src(), 'c.ts'), 'utf8');
+        const away = /from '(\.\.\/\.\.\/[^']+\/leak)'/.exec(c)?.[1];
+        assert.ok(away !== undefined, 'src/c.ts imports no ../../<outside>/leak');
+        symlinkSync(resolve(src(), `${away}.ts`), link());
+      });
+
+      after(function () {
+        if (readdirSync(src()).includes('link-out.ts')) unlinkSync(link());
+        assert.ok(!readdirSync(dirname(link())).includes('link-out.ts'), 'src/link-out.ts is left');
+      });
+
+      it("(a, c, d, e) a TS file gets d's signature only: nothing excluded, nothing from outside the folder", async function () {
+        // Needs the workspace's symbolic links; pending on Windows without link rights (T10).
+        if (process.env.MAGIPILOT_TEST_SYMLINKS === '0') this.skip();
+        assert.ok(readdirSync(src()).includes('link-out.ts'), 'the case has no link out');
+        const editor = await open('src/c.ts');
+        assert.equal((await invoke(api, editor, C_POSITION)).length, 1);
+        const request = fake.requests[0]!;
+        assert.deepEqual(request.snippets, [{ path: 'src/d.ts', text: SIGNATURE }]);
+        for (const word of FORBIDDEN) assert.ok(!texts(request).includes(word), word);
+      });
     });
 
     it('(b) a Python file gets the signature of its relative import', async () => {
@@ -590,7 +688,9 @@ describe('Magipilot inline provider (FakeBackend)', () => {
       }
     });
 
-    it('(i) a disk edit of a symlink target with a non-source extension makes the same position ask again', async () => {
+    it('(i) a disk edit of a symlink target with a non-source extension makes the same position ask again', async function () {
+      // Needs the workspace's symbolic links; pending on Windows without link rights (T10).
+      if (process.env.MAGIPILOT_TEST_SYMLINKS === '0') this.skip();
       const editor = await open('src/e.ts');
       const position = new vscode.Position(2, 17);
       await invoke(api, editor, position);
@@ -613,7 +713,9 @@ describe('Magipilot inline provider (FakeBackend)', () => {
       }
     });
 
-    it('(k) a newer call answered from the cache stops an older request that is still gathering (CTX-I006)', async () => {
+    it('(k) a newer call answered from the cache stops an older request that is still gathering (CTX-I006)', async function () {
+      // Needs the workspace's symbolic links; pending on Windows without link rights (T10).
+      if (process.env.MAGIPILOT_TEST_SYMLINKS === '0') this.skip();
       const e = await open('src/e.ts');
       const ePosition = new vscode.Position(2, 17);
       await invoke(api, e, ePosition);
@@ -660,7 +762,9 @@ describe('Magipilot inline provider (FakeBackend)', () => {
       }
     });
 
-    it('(j) a cache hit whose check is pending yields to cancellation and to a newer call; after its deadline it asks again', async () => {
+    it('(j) a cache hit whose check is pending yields to cancellation and to a newer call; after its deadline it asks again', async function () {
+      // Needs the workspace's symbolic links; pending on Windows without link rights (T10).
+      if (process.env.MAGIPILOT_TEST_SYMLINKS === '0') this.skip();
       // e.ts's dependency is read from disk (never opened), so its check waits on the file system.
       const editor = await open('src/e.ts');
       const position = new vscode.Position(2, 17);

@@ -2,7 +2,7 @@
   "name": "magipilot",
   "displayName": "Magipilot",
   "description": "Inline code completions from local models (Ollama, llama.cpp, LM Studio) or your Claude Code and Codex CLIs, and those CLIs as chat models in Copilot Chat.",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "publisher": "celalakcelikk",
   "author": {
     "name": "Celal Akcelik",
@@ -11,10 +11,9 @@
   "private": true,
   "license": "MIT",
   "icon": "media/icon.png",
-  "preview": true,
   "galleryBanner": {
-    "color": "#14213D",
-    "theme": "dark"
+    "color": "#F2EADB",
+    "theme": "light"
   },
   "repository": {
     "type": "git",
@@ -95,6 +94,16 @@
         "category": "Magipilot"
       },
       {
+        "command": "magipilot.turnChatModelsOff",
+        "title": "Turn Chat Models Off",
+        "category": "Magipilot"
+      },
+      {
+        "command": "magipilot.turnChatModelsOn",
+        "title": "Turn Chat Models On",
+        "category": "Magipilot"
+      },
+      {
         "command": "magipilot.showLog",
         "title": "Show Log",
         "category": "Magipilot"
@@ -120,6 +129,14 @@
         {
           "command": "magipilot.spike.showProbeLog",
           "when": "false"
+        },
+        {
+          "command": "magipilot.turnChatModelsOff",
+          "when": "config.magipilot.chat.enabled"
+        },
+        {
+          "command": "magipilot.turnChatModelsOn",
+          "when": "!config.magipilot.chat.enabled"
         }
       ]
     },
@@ -222,7 +239,7 @@
             "*.pem",
             "secrets/**"
           ],
-          "markdownDescription": "Glob patterns of files that never enter a prompt, neither as the edited file nor as a snippet. In Copilot Chat, the content of a matching file is removed before it reaches the CLI. A pattern without `/` matches the file name in any folder (`.env*`); a pattern with `/` matches the workspace-relative path (`secrets/**`); a pattern ending in `/` matches the whole folder (`private/`). Supports `*`, `**`, `?` and `{a,b}`. On macOS and Windows, matching ignores letter case."
+          "markdownDescription": "Glob patterns of files that never enter a prompt, neither as the edited file nor as a snippet. In Copilot Chat, the content of a matching file is removed before it reaches the CLI. A pattern without `/` matches the file name in any folder (`.env*`); a pattern with `/` matches the workspace-relative path (`secrets/**`); a pattern ending in `/` matches the whole folder (`private/`). Supports `*`, `**`, `?` and `{a,b}`. On macOS and Windows, matching ignores letter case. On Windows, `\\` is a folder separator like `/`, in patterns and in paths."
         },
         "magipilot.disabledLanguages": {
           "type": "array",
@@ -239,7 +256,7 @@
           "type": "string",
           "default": "claude",
           "scope": "machine",
-          "description": "Claude Code CLI executable."
+          "description": "Claude Code CLI executable. On Windows: `claude`, or the full path of claude.exe, or of the .cmd that npm installs. Other scripts are not started."
         },
         "magipilot.claude.inlineModel": {
           "type": "string",
@@ -274,7 +291,7 @@
           "type": "string",
           "default": "codex",
           "scope": "machine",
-          "description": "Codex CLI executable."
+          "description": "Codex CLI executable. On Windows: `codex`, or the full path of codex.exe, or of the .cmd that npm installs. Other scripts are not started."
         },
         "magipilot.codex.inlineModel": {
           "type": "string",
@@ -288,6 +305,11 @@
           ],
           "default": "low",
           "markdownDescription": "Codex `model_reasoning_effort` for inline completions. Only `low` is verified with the installed Codex CLI so far."
+        },
+        "magipilot.chat.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Offer the **Claude (CLI)** and **Codex (CLI)** models in Copilot Chat. Off: no Magipilot chat model is listed, and no CLI is started for chat (no model call, no model discovery). Also switched with **Magipilot: Turn Chat Models Off** and **Magipilot: Turn Chat Models On**. The status bar item switches inline completion only."
         },
         "magipilot.chat.claude.models": {
           "type": "array",
@@ -331,7 +353,7 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "markdownDescription": "Let the Claude (CLI) models request Copilot Chat's tools, so they work in agent mode and inline chat (Ctrl+I). The Codex (CLI) models do not offer it yet: they did not call tools in agent mode when measured. The CLIs still run without tools of their own: they answer with structured output, and **Copilot Chat runs the tools with its own confirmations**. Every agent step is a separate CLI call with Copilot's instructions and tool list, so it costs more time and quota than Ask mode. Results of tools that read files matched by `#magipilot.exclude#` are not sent. User setting only."
+          "markdownDescription": "Let the Claude (CLI) and Codex (CLI) models request Copilot Chat's tools, so they work in agent mode and inline chat (Ctrl+I). The CLIs still run without tools of their own: they answer with structured output, and **Copilot Chat runs the tools with its own confirmations**. Every agent step is a separate CLI call with Copilot's instructions and tool list, so it costs more time and quota than Ask mode. Results of tools that read files matched by `#magipilot.exclude#` are not sent. User setting only."
         },
         "magipilot.ollama.url": {
           "type": "string",
@@ -434,6 +456,7 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
+    "test:win32paths": "vitest run --config vitest.win32.config.mts",
     "test:integration": "node esbuild.mjs --tests && vscode-test",
     "bench": "tsx scripts/bench.ts",
     "bench:report": "tsx scripts/bench/report.ts",
@@ -446,7 +469,10 @@
     "smoke:chat": "node esbuild.mjs --tests && node scripts/smoke-chat.mjs",
     "smoke:vsix": "node esbuild.mjs --tests && node scripts/smoke-vsix.mjs",
     "smoke:agent": "node esbuild.mjs --tests && node scripts/smoke-agent.mjs",
-    "smoke:sizes": "node esbuild.mjs --tests && node scripts/smoke-sizes.mjs"
+    "smoke:sizes": "node esbuild.mjs --tests && node scripts/smoke-sizes.mjs",
+    "smoke:agent-session": "node esbuild.mjs --tests && node scripts/smoke-agent-session.mjs",
+    "smoke:skills": "node esbuild.mjs --tests && node scripts/smoke-skills.mjs",
+    "compat:copilot": "node esbuild.mjs --tests && node scripts/compat-copilot.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -458,6 +484,7 @@
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.13.0",
+    "postject": "1.0.0-alpha.6",
     "prettier": "^3.9.10",
     "tsx": "^4.23.15",
     "typescript": "~6.0.3",

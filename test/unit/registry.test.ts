@@ -10,7 +10,7 @@ import {
   type BackendSettings,
 } from '../../src/core/backends/registry';
 import type { Backend } from '../../src/core/backends/types';
-import { ProcessRegistry, WINDOWS_UNSUPPORTED } from '../../src/core/process/runner';
+import { ProcessRegistry } from '../../src/core/process/runner';
 
 const SETTINGS: BackendSettings = {
   inlineBackend: 'claude-cli',
@@ -77,11 +77,19 @@ describe('BackendRegistry', () => {
     expect(errorOf(registry.resolve('codex-cli'))).toBe(UNTRUSTED_REFUSAL);
   });
 
-  it('refuses CLI backends on Windows (D12)', () => {
+  // docs/plans/phase-5-windows.md T13: flipped with the gates in the opening commit (G3).
+  it('builds the CLI backends on Windows (T13)', () => {
     const registry = make({ platform: 'win32' });
     registry.configure(SETTINGS);
-    expect(errorOf(registry.resolve('claude-cli'))).toBe(WINDOWS_UNSUPPORTED);
-    expect(errorOf(registry.resolve('codex-cli'))).toBe(WINDOWS_UNSUPPORTED);
+    expect(backendOf(registry.resolve('claude-cli'))?.id).toBe('claude-cli');
+    expect(backendOf(registry.resolve('codex-cli'))?.id).toBe('codex-cli');
+  });
+
+  it('gives exactly the untrusted refusal on Windows in an untrusted workspace (T13)', () => {
+    const registry = make({ platform: 'win32', trusted: false });
+    registry.configure(SETTINGS);
+    expect(errorOf(registry.resolve('claude-cli'))).toBe(UNTRUSTED_REFUSAL);
+    expect(errorOf(registry.resolve('codex-cli'))).toBe(UNTRUSTED_REFUSAL);
   });
 
   for (const [label, options] of [

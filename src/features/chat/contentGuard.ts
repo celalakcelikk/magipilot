@@ -36,6 +36,27 @@ export interface ExcludedContent {
   readonly paths?: ReadonlySet<string>;
   /** Whether `paths` holds every excluded file (discovery was not cut at its cap). */
   readonly pathsComplete?: boolean;
+  /**
+   * Whether the index knows every line of the excluded files, with the fixed reason words of what
+   * it misses (docs/plans/phase-5-windows.md P16, "Content coverage under Y"; `coverage.ts`).
+   * Words only, never a path (rule 7). `pathsComplete` keeps its own meaning beside it.
+   */
+  readonly coverage?: ContentCoverage;
+  /** The cache clock's reading when the build behind this index started (P16, round 15). */
+  readonly startedAt?: number;
+  /** The cache gave its last build after `MAX_REBUILDS_AFTER_CHANGE` (P16, `stale`). */
+  readonly stale?: boolean;
+}
+
+/** The content index's completeness (P16, round 14): complete, or the reason words it misses. */
+export interface ContentCoverage {
+  readonly complete: boolean;
+  readonly reasons: readonly string[];
+  /**
+   * LINKOUT-6 (round 19): folders left out because their `search.followSymlinks` value is not a
+   * boolean (a count, rule 7); present only when above 0. It picks `failed`'s error text.
+   */
+  readonly settingInvalid?: number;
 }
 
 export const EMPTY_EXCLUDED_CONTENT: ExcludedContent = { lines: new Set(), names: new Set() };

@@ -43,6 +43,24 @@ describe('the readers on the real auth-failure captures (AC1, AC2)', () => {
     expect(JSON.stringify(reader)).not.toMatch(/unauthorized|bearer/i);
   });
 
+  it('codex-cli 0.170.0, dead ChatGPT sign-in (Windows VM, step 8): refresh refused → not-logged-in', () => {
+    const reader = new CodexJsonlReader();
+    reader.push(JSON.stringify({ type: 'turn.started' }), 1);
+    reader.push(
+      JSON.stringify({
+        type: 'turn.failed',
+        error: {
+          message:
+            'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.',
+        },
+      }),
+      2,
+    );
+    expect(reader.failed).toBe(true);
+    expect(reader.failureKind).toBe('not-logged-in');
+    expect(JSON.stringify(reader)).not.toMatch(/refresh token/i);
+  });
+
   it('a Codex retry alone does not fail the turn', () => {
     const reader = new CodexJsonlReader();
     reader.push(
@@ -147,6 +165,7 @@ describe('Codex classification (phrases from the 0.164.0 binary, unverified)', (
   it.each([
     ['unexpected status 401 Unauthorized: Missing bearer', 'not-logged-in'],
     ['Not logged in', 'not-logged-in'],
+    ['Please log out and sign in again.', 'not-logged-in'],
     ['You’ve hit your usage limit. Upgrade to Plus to continue using Codex', 'limit'],
     ["You've reached your usage limit. Increase your limits to continue using codex.", 'limit'],
     ['Usage limit reached.', 'limit'],
@@ -210,6 +229,29 @@ describe('messages (phase-3-errors §4)', () => {
     expect(COOLDOWN_MS.context).toBeUndefined();
     for (const kind of kinds) {
       expect(new CliFailure('claude', kind).message).toBe(failureMessage('claude', kind));
+    }
+  });
+
+  it("not-installed on win32 names claude.exe or codex.exe and npm's .cmd (R5, E-f)", () => {
+    expect(failureMessage('claude', 'not-installed', 'win32')).toBe(
+      'The Claude Code CLI was not found. Install it, or set `magipilot.claude.path` to the full path of claude.exe or of the .cmd that npm installs.',
+    );
+    expect(failureMessage('codex', 'not-installed', 'win32')).toBe(
+      'The Codex CLI was not found. Install it, or set `magipilot.codex.path` to the full path of codex.exe or of the .cmd that npm installs.',
+    );
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(failureMessage('claude', 'not-installed', platform)).toBe(
+        'The Claude Code CLI was not found. Install it, or set `magipilot.claude.path`.',
+      );
+      expect(failureMessage('codex', 'not-installed', platform)).toBe(
+        'The Codex CLI was not found. Install it, or set `magipilot.codex.path`.',
+      );
+    }
+    // Every other kind is the same text on every platform.
+    for (const kind of kinds.filter((kind) => kind !== 'not-installed')) {
+      for (const cli of ['claude', 'codex'] as const) {
+        expect(failureMessage(cli, kind, 'win32')).toBe(failureMessage(cli, kind, 'darwin'));
+      }
     }
   });
 

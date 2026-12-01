@@ -4,7 +4,12 @@ import {
   discoveryGlobToRegExp,
   reachableAscii,
 } from '../../src/core/context/discovery';
-import { isExcluded, matchKey, type ExcludeOptions } from '../../src/core/context/exclude';
+import {
+  isExcluded,
+  matchKey,
+  platformExcludeOptions,
+  type ExcludeOptions,
+} from '../../src/core/context/exclude';
 
 const CS: ExcludeOptions = { caseInsensitive: false };
 const CI: ExcludeOptions = { caseInsensitive: true };
@@ -405,6 +410,11 @@ function cleanPath(path: string): string {
     .join('/');
 }
 
+/** A path whose segments Windows can hold: no `:`, no trailing dot or space. */
+function realWindowsName(path: string): boolean {
+  return path.split('/').every((segment) => !segment.includes(':') && !/[. ]$/.test(segment));
+}
+
 function missed(pattern: string, path: string, options: ExcludeOptions): boolean {
   return isExcluded(path, [pattern], options) && !found(pattern, path, options);
 }
@@ -447,13 +457,20 @@ describe('discovery is a superset of the matcher (property, plan §3)', () => {
     ['case-insensitive', CI, []],
     ['case-sensitive, POSIX names', { ...CS, backslashIsSeparator: false }, ['\\']],
     ['case-insensitive, POSIX names', { ...CI, backslashIsSeparator: false }, ['\\']],
+    // The win32 options (docs/plans/phase-5-windows.md T6): "\" as a separator and case-insensitive
+    // matching, on real Windows names. A segment that ends in a dot or a space, or holds a ":", is
+    // no real name on Windows, and those are exactly the paths P5's stripped form changes, so this
+    // row does not test P5 itself (review of step 3); excludeOptions and pathOracle do.
+    ['win32, real names', platformExcludeOptions('win32'), []],
   ] as const) {
     it(`finds every excluded path (${name})`, () => {
       const next = generator(mulberry32(0x5eed), extra);
+      const windows = (options as ExcludeOptions).windowsNames === true;
       let excluded = 0;
       for (let i = 0; i < PAIRS; i++) {
         const { pattern, path } = next();
-        if (path === '' || !isExcluded(path, [pattern], options)) continue;
+        if (path === '' || (windows && !realWindowsName(path))) continue;
+        if (!isExcluded(path, [pattern], options)) continue;
         excluded += 1;
         if (found(pattern, path, options)) continue;
         const small = shrink(pattern, path, options);
